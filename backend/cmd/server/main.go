@@ -24,6 +24,7 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/reconcile"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/review"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/storage"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/tally"
@@ -103,6 +104,7 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 	tallySvc := tally.NewService(pool, tally.NewDirectHTTPTransport(), llmGW, auditLogger, broker)
 	formsSvc := forms.NewService(pool, fileStore, auditLogger, broker, cfg.JavaBin, cfg.FVUJarPath)
 	reconcileSvc := reconcile.NewService(pool, broker)
+	reviewSvc := review.NewService(pool, tallySvc, auditLogger, broker)
 	tallySvc.SetPostPushHook(func(hCtx context.Context, companyID uuid.UUID, fy string) error {
 		_, err := reconcileSvc.Run(hCtx, companyID, fy, "post_push")
 		return err
@@ -133,6 +135,7 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 		Tally:      tallySvc,
 		Forms:      formsSvc,
 		Reconcile:  reconcileSvc,
+		Review:     reviewSvc,
 		Logger:     logger,
 	})
 

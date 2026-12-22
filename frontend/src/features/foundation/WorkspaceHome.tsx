@@ -91,7 +91,7 @@ export function WorkspaceHome({ sectionTitle }: { sectionTitle: string }) {
               { name: 'Shared Foundation', owner: 'Platform', status: 'Live', detail: 'PostgreSQL 17, River, Auth/RBAC, PII Masker, SSE, Tauri 2' },
               { name: 'Spec 1 — Onboarding & Rules', owner: 'Praveen Sharma', status: 'Live', detail: 'Branching questions, expr rules, calendar & backlog' },
               { name: 'Spec 2 — Tally & Reconcile', owner: 'Durganshu Mishra', status: 'Live', detail: 'Tally XML sync, GSTR/TDS/EPF prep, 5-step push' },
-              { name: 'Spec 3 — CA Review & Risk', owner: 'Ganesh / Ayan', status: 'Spec Approved', detail: 'Risk queue, React Flow chain, Form View & audit log' },
+              { name: 'Spec 3 — CA Review & Risk', owner: 'Ganesh / Ayan', status: 'Live', detail: 'Risk queue, React Flow chain, Form View & audit log' },
               { name: 'Spec 4 — Reporting', owner: 'Praveen Sharma', status: 'Spec Approved', detail: 'ECharts dashboards, materialized views, Excel/PDF' },
             ].map((mod) => (
               <div key={mod.name} className="rounded-lg border border-slate-200 p-3 space-y-1">

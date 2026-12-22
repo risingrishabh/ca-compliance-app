@@ -38,12 +38,12 @@ This task list tracks implementation strictly against `specs/00-constitution.md`
 
 ---
 
-## Phase 3 — Spec 3: CA Review Dashboard and Risk Flags (Ganesh Soni / Ayan Mallick Choudhury, Weeks 1–4)
-- [ ] **S3.1** Risk scoring engine (`company_risk_scores`, monthly history snapshots) + Client Overview (`TanStack Table`, sorted by risk).
-- [ ] **S3.2** Unified live Review Queue screen with SSE updates and filters.
-- [ ] **S3.3** Risk Flag detail window with side-by-side neutral diff card, source evidence panel, and **React Flow** affected-forms dependency graph.
-- [ ] **S3.4** Interactive Form View with cell provenance popover, changed/missing highlights, and CA inline *Edit & Approve* recalculation preview.
-- [ ] **S3.5** Transactional review actions (`approve`, `edit_and_approve`, `reject`, `ask_client`, `accept_difference`), form status regression on edit, RBAC enforcement, audit log viewer, and Playwright end-to-end queue-clear tests.
+## Phase 3 — Spec 3: CA Review Dashboard and Risk Flags (Ganesh Soni / Ayan Mallick Choudhury — Completed)
+- [x] **S3.1** Risk scoring engine (`company_risk_scores`, monthly history snapshots) + Client Overview (`TanStack Table`, sorted by risk).
+- [x] **S3.2** Unified live Review Queue screen with SSE updates and filters.
+- [x] **S3.3** Risk Flag detail window with side-by-side neutral diff card, source evidence panel, and **React Flow** affected-forms dependency graph.
+- [x] **S3.4** Interactive Form View with cell provenance popover, changed/missing highlights, and CA inline *Edit & Approve* recalculation preview.
+- [x] **S3.5** Transactional review actions (`approve`, `edit_and_approve`, `reject`, `ask_client`, `accept_difference`), form status regression on edit, RBAC enforcement, audit log viewer, and Playwright end-to-end queue-clear tests.
 
 ---
 
