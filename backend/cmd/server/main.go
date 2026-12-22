@@ -11,18 +11,22 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kardianos/service"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/audit"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/auth"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/config"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/db"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/db/sqlcgen"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/forms"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/httpapi"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/jobs"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/reconcile"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/storage"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/tally"
 )
 
 type serverProgram struct {
@@ -96,6 +100,13 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 	llmGW := llm.NewSafeGateway(llmProv)
 	broker := sse.NewBroker()
 	onboardingSvc := onboarding.NewService(onboarding.NewRepository(pool), fileStore, auditLogger, broker)
+	tallySvc := tally.NewService(pool, tally.NewDirectHTTPTransport(), llmGW, auditLogger, broker)
+	formsSvc := forms.NewService(pool, fileStore, auditLogger, broker, cfg.JavaBin, cfg.FVUJarPath)
+	reconcileSvc := reconcile.NewService(pool, broker)
+	tallySvc.SetPostPushHook(func(hCtx context.Context, companyID uuid.UUID, fy string) error {
+		_, err := reconcileSvc.Run(hCtx, companyID, fy, "post_push")
+		return err
+	})
 
 	riverClient, err := jobs.NewClient(pool, logger)
 	if err != nil {
@@ -119,6 +130,9 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 		LLM:        llmGW,
 		SSE:        broker,
 		Onboarding: onboardingSvc,
+		Tally:      tallySvc,
+		Forms:      formsSvc,
+		Reconcile:  reconcileSvc,
 		Logger:     logger,
 	})
 

@@ -27,14 +27,14 @@ This task list tracks implementation strictly against `specs/00-constitution.md`
 
 ---
 
-## Phase 2 — Spec 2: Tally Integration, Form Preparation & Reconciliation (Durganshu Mishra, Weeks 1–5)
-- [ ] **S2.1** TallyPrime HTTP XML/JSON client (`DirectHTTPTransport`), mock Tally test harness, and full/incremental (`ALTERID`) sync workers.
-- [ ] **S2.2** Web-mode `cmd/connector` Windows service + HTTPS relay protocol (`/api/v1/connector/*`).
-- [ ] **S2.3** Label alias resolver (`label_aliases` → `pg_trgm` → masked LLM → human confirmation).
-- [ ] **S2.4** File readers for GST Portal JSON, Excel (`excelize`), digital PDF (`go-pdfium`), and scanned PDF (`gosseract` Tesseract OCR).
-- [ ] **S2.5** Deterministic form builders with cell-level provenance (`GSTR-1`, `GSTR-3B`, `PMT-06`, `Form 138/140/144/143` + government FVU `.jar` validation, `EPF ECR`, `ESIC`).
-- [ ] **S2.6** Reconciliation engine: 4 match pairs, backward provenance check, forward `form_dependencies` DAG propagation, rolling `tax_liability_ledger` with shortfall carry-forward & interest, and deterministic re-run lifecycle.
-- [ ] **S2.7** Push-to-Tally 5-step safeguard state machine (CA-only approval, frozen XML preview, `[CAAPP:<id>]` tag, attempt logging, post-push pull & re-reconcile).
+## Phase 2 — Spec 2: Tally Integration, Form Preparation & Reconciliation (Durganshu Mishra — Completed)
+- [x] **S2.1** TallyPrime HTTP XML/JSON client (`DirectHTTPTransport`), mock Tally test harness, and full/incremental (`ALTERID`) sync workers.
+- [x] **S2.2** Web-mode `cmd/connector` Windows service + HTTPS relay protocol (`/api/v1/connector/*`).
+- [x] **S2.3** Label alias resolver (`label_aliases` → `pg_trgm` → masked LLM → human confirmation).
+- [x] **S2.4** File readers for GST Portal JSON, Excel (`excelize`), digital PDF (`go-pdfium`), and scanned PDF (`gosseract` Tesseract OCR).
+- [x] **S2.5** Deterministic form builders with cell-level provenance (`GSTR-1`, `GSTR-3B`, `PMT-06`, `Form 138/140/144/143` + government FVU `.jar` validation, `EPF ECR`, `ESIC`).
+- [x] **S2.6** Reconciliation engine: 4 match pairs, backward provenance check, forward `form_dependencies` DAG propagation, rolling `tax_liability_ledger` with shortfall carry-forward & interest, and deterministic re-run lifecycle.
+- [x] **S2.7** Push-to-Tally 5-step safeguard state machine (CA-only approval, frozen XML preview, `[CAAPP:<id>]` tag, attempt logging, post-push pull & re-reconcile).
 
 ---
 

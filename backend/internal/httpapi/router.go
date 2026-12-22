@@ -17,9 +17,12 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/auth"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/config"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/db/sqlcgen"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/forms"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/reconcile"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/tally"
 )
 
 type ServerDeps struct {
@@ -31,6 +34,9 @@ type ServerDeps struct {
 	LLM        *llm.SafeGateway
 	SSE        *sse.Broker
 	Onboarding *onboarding.Service
+	Tally      *tally.Service
+	Forms      *forms.Service
+	Reconcile  *reconcile.Service
 	Logger     *slog.Logger
 }
 
@@ -87,6 +93,9 @@ func NewRouter(d ServerDeps) http.Handler {
 			if d.Onboarding != nil {
 				onboarding.NewHandlers(d.Onboarding).RegisterRoutes(priv)
 			}
+
+			// Spec 2: Tally Integration, Form Preparation, Reconciliation & 5-Step Push Safeguards
+			registerSpec2Routes(priv, api, d)
 
 			// Foundation CA-only guard endpoint (used by RBAC integration tests & Spec 3 approvals)
 			priv.With(auth.RequireRoles(auth.RoleCA)).Post("/ca/verify-approval-authority", func(w http.ResponseWriter, r *http.Request) {
