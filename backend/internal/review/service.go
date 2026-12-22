@@ -550,7 +550,7 @@ func (s *Service) handlePreparedFormAction(ctx context.Context, actor auth.Princ
 				}
 			}
 
-			// Deterministic dependent cell recalculation on GSTR-1 (total_turnover = b2b + b2cs)
+			// Deterministic dependent cell recalculation on GSTR-1 (turnover & total tax)
 			if formCode == "GSTR_1" {
 				_, _ = tx.Exec(ctx, `
 					UPDATE prepared_form_fields
@@ -558,9 +558,19 @@ func (s *Service) handlePreparedFormAction(ctx context.Context, actor auth.Princ
 					    value_paise = (
 					      SELECT COALESCE(SUM(value_paise), 0)
 					      FROM prepared_form_fields
-					      WHERE prepared_form_id = $1 AND field_key IN ('GSTR1.4A.b2b_taxable', 'GSTR1.7.b2cs_taxable')
+					      WHERE prepared_form_id = $1 AND field_key IN ('GSTR1.4A.b2b_taxable', 'GSTR1.6A.exp_taxable', 'GSTR1.7.b2cs_taxable', 'GSTR1.9B.cdn_taxable')
 					    )
 					WHERE prepared_form_id = $1 AND field_key = 'GSTR1.total_turnover'
+				`, item.ReferenceID)
+				_, _ = tx.Exec(ctx, `
+					UPDATE prepared_form_fields
+					SET previous_value_paise = value_paise,
+					    value_paise = (
+					      SELECT COALESCE(SUM(value_paise), 0)
+					      FROM prepared_form_fields
+					      WHERE prepared_form_id = $1 AND field_key IN ('GSTR1.igst', 'GSTR1.cgst', 'GSTR1.sgst')
+					    )
+					WHERE prepared_form_id = $1 AND field_key = 'GSTR1.total_tax'
 				`, item.ReferenceID)
 			}
 			newVals["edited_fields"] = editedChanges
@@ -661,10 +671,11 @@ func propagateEditToDownstreamTx(ctx context.Context, tx pgx.Tx, companyID uuid.
 		return nil, nil
 	}
 
-	// If GSTR-1 was edited, propagate its new total_turnover directly into GSTR-3B Table 3.1(a)
-	var newGSTR1Turnover int64
+	// If GSTR-1 was edited, propagate its new total_turnover and total_tax into GSTR-3B and GSTR-9
+	var newGSTR1Turnover, newGSTR1Tax int64
 	if upstreamCode == "GSTR_1" {
 		_ = tx.QueryRow(ctx, `SELECT COALESCE(value_paise, 0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key = 'GSTR1.total_turnover'`, upstreamFormID).Scan(&newGSTR1Turnover)
+		_ = tx.QueryRow(ctx, `SELECT COALESCE(value_paise, 0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key = 'GSTR1.total_tax'`, upstreamFormID).Scan(&newGSTR1Tax)
 	}
 
 	reason := fmt.Sprintf("Upstream %s (%s) was edited and approved by CA; downstream figures recalculated and require re-review.", upstreamCode, periodKey)
@@ -697,12 +708,52 @@ func propagateEditToDownstreamTx(ctx context.Context, tx pgx.Tx, companyID uuid.
 	var revertedIDs []uuid.UUID
 	for _, r := range updated {
 		revertedIDs = append(revertedIDs, r.id)
-		if upstreamCode == "GSTR_1" && r.formCode == "GSTR_3B" && newGSTR1Turnover > 0 {
-			_, _ = tx.Exec(ctx, `
-				UPDATE prepared_form_fields
-				SET previous_value_paise = value_paise, value_paise = $1
-				WHERE prepared_form_id = $2 AND field_key = 'GSTR3B.3_1_a.taxable'
-			`, newGSTR1Turnover, r.id)
+		if upstreamCode == "GSTR_1" && r.formCode == "GSTR_3B" {
+			if newGSTR1Turnover > 0 {
+				_, _ = tx.Exec(ctx, `
+					UPDATE prepared_form_fields
+					SET previous_value_paise = value_paise, value_paise = $1
+					WHERE prepared_form_id = $2 AND field_key = 'GSTR3B.3_1_a.taxable'
+				`, newGSTR1Turnover, r.id)
+			}
+			if newGSTR1Tax > 0 {
+				_, _ = tx.Exec(ctx, `
+					UPDATE prepared_form_fields
+					SET previous_value_paise = value_paise, value_paise = $1
+					WHERE prepared_form_id = $2 AND field_key = 'GSTR3B.3_1_a.tax'
+				`, newGSTR1Tax, r.id)
+				// Recalculate Table 6 net_cash_payable deterministically
+				var netITC, rcmTax, priorShortfall int64
+				_ = tx.QueryRow(ctx, `SELECT COALESCE(value_paise, 0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key IN ('GSTR3B.4_C.net_itc', 'GSTR3B.4_A_5.eligible_itc') ORDER BY field_key DESC LIMIT 1`, r.id).Scan(&netITC)
+				_ = tx.QueryRow(ctx, `SELECT COALESCE(value_paise, 0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key = 'GSTR3B.3_1_d.rcm_tax'`, r.id).Scan(&rcmTax)
+				_ = tx.QueryRow(ctx, `SELECT COALESCE(value_paise, 0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key = 'GSTR3B.6.prior_shortfall'`, r.id).Scan(&priorShortfall)
+				netCash := newGSTR1Tax - netITC
+				if netCash < 0 {
+					netCash = 0
+				}
+				netCash += rcmTax + priorShortfall
+				_, _ = tx.Exec(ctx, `
+					UPDATE prepared_form_fields
+					SET previous_value_paise = value_paise, value_paise = $1
+					WHERE prepared_form_id = $2 AND field_key = 'GSTR3B.6.net_cash_payable'
+				`, netCash, r.id)
+			}
+		}
+		if upstreamCode == "GSTR_1" && r.formCode == "GSTR_9" {
+			var annualTurnover int64
+			_ = tx.QueryRow(ctx, `
+				SELECT COALESCE(SUM(f.value_paise), 0)::BIGINT
+				FROM prepared_forms pf
+				JOIN prepared_form_fields f ON f.prepared_form_id = pf.id
+				WHERE pf.company_id = $1 AND pf.financial_year = $2 AND pf.form_code = 'GSTR_1' AND f.field_key = 'GSTR1.total_turnover'
+			`, companyID, fy).Scan(&annualTurnover)
+			if annualTurnover > 0 {
+				_, _ = tx.Exec(ctx, `
+					UPDATE prepared_form_fields
+					SET previous_value_paise = value_paise, value_paise = $1
+					WHERE prepared_form_id = $2 AND field_key = 'GSTR9.4.total_turnover'
+				`, annualTurnover, r.id)
+			}
 		}
 		_, _ = tx.Exec(ctx, `
 			INSERT INTO review_queue_items (company_id, financial_year, item_type, reference_id, severity, title, status)

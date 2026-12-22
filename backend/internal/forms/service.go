@@ -57,8 +57,8 @@ func NewService(pool *pgxpool.Pool, store storage.FileStore, auditLogger *audit.
 	}
 }
 
-// IngestExternalRecords parses an uploaded portal JSON (GSTR-2B, filed GSTR-1, Form 168, filed TDS)
-// and stores normalized invoice/entry rows in external_filing_records.
+// IngestExternalRecords parses uploaded portal JSON or PDF (GSTR-2B, filed GSTR-1, Form 168, AIS,
+// filed TDS, Form 26/3CD, Form 66/29B, ITR-6) and stores normalized rows in external_filing_records.
 func (s *Service) IngestExternalRecords(
 	ctx context.Context,
 	companyID uuid.UUID,
@@ -68,13 +68,20 @@ func (s *Service) IngestExternalRecords(
 ) (int, error) {
 	var records []ExternalRecord
 	var err error
+	isPDF := bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("%PDF-"))
 	switch sourceType {
 	case "gstr2b":
 		records, err = ParseGSTR2BJSON(rawBytes, periodKey, scopeKey)
 	case "filed_gstr1":
 		records, err = ParseFiledGSTR1JSON(rawBytes, periodKey, scopeKey)
-	case "form_168", "filed_tds":
-		records, err = ParseForm168JSON(rawBytes, sourceType, periodKey)
+	case "form_168", "filed_tds", "ais":
+		if isPDF {
+			records, err = ParseForm168PDF(ctx, rawBytes, sourceType, periodKey)
+		} else {
+			records, err = ParseForm168JSON(rawBytes, sourceType, periodKey)
+		}
+	case "form_26_3cd", "form_66_29b", "itr_6":
+		records, err = ParseAnnualReturnDocument(ctx, rawBytes, sourceType, periodKey)
 	default:
 		return 0, fmt.Errorf("unsupported external source_type %q", sourceType)
 	}
@@ -171,7 +178,8 @@ func (s *Service) PrepareForm(ctx context.Context, actor auth.Principal, obligat
 			LIMIT 1
 		`, companyID, fy, periodKey).Scan(&priorShortfall)
 
-		out, err = BuildGSTR3B(scopeKey, periodKey, sales, gstr2bITC, priorShortfall)
+		supp := s.loadGSTR3BSupplemental(ctx, companyID, fy, pStart, pEnd)
+		out, err = BuildGSTR3B(scopeKey, periodKey, sales, gstr2bITC, priorShortfall, supp)
 		if err != nil {
 			return PreparedFormDetail{}, err
 		}
@@ -196,6 +204,18 @@ func (s *Service) PrepareForm(ctx context.Context, actor auth.Principal, obligat
 			}
 		}
 		out, err = BuildEPFECR(periodKey, rows)
+		if err != nil {
+			return PreparedFormDetail{}, err
+		}
+	case "ESIC_RETURN":
+		rows := payrollOverride
+		if len(rows) == 0 {
+			rows, err = s.loadPayrollFromTally(ctx, companyID, fy, pStart, pEnd)
+			if err != nil {
+				return PreparedFormDetail{}, err
+			}
+		}
+		out, err = BuildESICExcel(periodKey, rows)
 		if err != nil {
 			return PreparedFormDetail{}, err
 		}
@@ -408,6 +428,31 @@ func (s *Service) MarkFiled(ctx context.Context, actor auth.Principal, id uuid.U
 	return s.GetPreparedForm(ctx, id)
 }
 
+func (s *Service) ComparePreparedGSTR1WithTallyExport(ctx context.Context, preparedFormID uuid.UUID, tallyExportJSON []byte) (GSTR1ComparisonResult, error) {
+	ourRaw, _, err := s.DownloadArtifact(ctx, preparedFormID)
+	if err != nil {
+		return GSTR1ComparisonResult{}, err
+	}
+	return CompareWithTallyGSTR1(ourRaw, tallyExportJSON)
+}
+
+func (s *Service) loadGSTR3BSupplemental(ctx context.Context, companyID uuid.UUID, fy string, from, to time.Time) GSTR3BSupplemental {
+	var supp GSTR3BSupplemental
+	_ = s.pool.QueryRow(ctx, `
+		SELECT
+			COALESCE(SUM(e.amount_paise) FILTER (WHERE e.is_debit AND lower(e.ledger_name) LIKE '%rcm%' AND lower(e.ledger_name) NOT LIKE '%gst%'), 0)::BIGINT,
+			COALESCE(SUM(e.amount_paise) FILTER (WHERE NOT e.is_debit AND lower(e.ledger_name) LIKE '%rcm%' AND lower(e.ledger_name) LIKE '%gst%'), 0)::BIGINT,
+			COALESCE(SUM(e.amount_paise) FILTER (WHERE e.is_debit AND (lower(e.ledger_name) LIKE '%blocked%itc%' OR lower(e.ledger_name) LIKE '%ineligible%itc%' OR lower(e.ledger_name) LIKE '%17(5)%')), 0)::BIGINT,
+			COALESCE(SUM(e.amount_paise) FILTER (WHERE e.is_debit AND lower(v.voucher_type) = 'purchase' AND (lower(e.ledger_name) LIKE '%exempt%' OR lower(e.ledger_name) LIKE '%nil rated%')), 0)::BIGINT
+		FROM tally_vouchers v
+		JOIN tally_voucher_entries e ON e.voucher_id = v.id AND e.financial_year = v.financial_year
+		WHERE v.company_id = $1 AND v.financial_year = $2
+		  AND v.voucher_date BETWEEN $3 AND $4
+		  AND v.is_cancelled = FALSE AND v.is_optional = FALSE
+	`, companyID, fy, from, to).Scan(&supp.RCMTaxablePaise, &supp.RCMTaxPaise, &supp.BlockedITCPaise, &supp.ExemptInwardPaise)
+	return supp
+}
+
 func (s *Service) loadSalesVouchers(ctx context.Context, companyID uuid.UUID, fy string, from, to time.Time) ([]VoucherFact, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT
@@ -416,7 +461,11 @@ func (s *Service) loadSalesVouchers(ctx context.Context, companyID uuid.UUID, fy
 			COALESCE(SUM(e.amount_paise) FILTER (WHERE NOT e.is_debit AND (lower(e.ledger_name) LIKE '%sales%' OR lower(e.ledger_name) LIKE '%revenue%' OR lower(e.ledger_name) LIKE '%service%')), 0)::BIGINT AS taxable,
 			COALESCE(SUM(e.amount_paise) FILTER (WHERE NOT e.is_debit AND lower(e.ledger_name) LIKE '%igst%'), 0)::BIGINT AS igst,
 			COALESCE(SUM(e.amount_paise) FILTER (WHERE NOT e.is_debit AND lower(e.ledger_name) LIKE '%cgst%'), 0)::BIGINT AS cgst,
-			COALESCE(SUM(e.amount_paise) FILTER (WHERE NOT e.is_debit AND lower(e.ledger_name) LIKE '%sgst%'), 0)::BIGINT AS sgst
+			COALESCE(SUM(e.amount_paise) FILTER (WHERE NOT e.is_debit AND lower(e.ledger_name) LIKE '%sgst%'), 0)::BIGINT AS sgst,
+			COALESCE(MAX(e.hsn_code) FILTER (WHERE e.hsn_code IS NOT NULL), '') AS hsn_code,
+			COALESCE(MAX(e.gst_rate_bps) FILTER (WHERE e.gst_rate_bps IS NOT NULL), 0) AS gst_rate_bps,
+			BOOL_OR(lower(e.ledger_name) LIKE '%export%') AS is_export,
+			BOOL_OR(lower(e.ledger_name) LIKE '%exempt%' OR lower(e.ledger_name) LIKE '%nil rated%') AS is_exempt
 		FROM tally_vouchers v
 		JOIN tally_voucher_entries e ON e.voucher_id = v.id AND e.financial_year = v.financial_year
 		WHERE v.company_id = $1 AND v.financial_year = $2
@@ -434,7 +483,11 @@ func (s *Service) loadSalesVouchers(ctx context.Context, companyID uuid.UUID, fy
 	var out []VoucherFact
 	for rows.Next() {
 		var f VoucherFact
-		if err := rows.Scan(&f.VoucherID, &f.VoucherNumber, &f.VoucherType, &f.VoucherDate, &f.PartyGSTIN, &f.InvoiceNumber, &f.TaxablePaise, &f.IGSTPaise, &f.CGSTPaise, &f.SGSTPaise); err != nil {
+		if err := rows.Scan(
+			&f.VoucherID, &f.VoucherNumber, &f.VoucherType, &f.VoucherDate,
+			&f.PartyGSTIN, &f.InvoiceNumber, &f.TaxablePaise, &f.IGSTPaise, &f.CGSTPaise, &f.SGSTPaise,
+			&f.HSNCode, &f.GSTRateBps, &f.IsExport, &f.IsExempt,
+		); err != nil {
 			return nil, err
 		}
 		if strings.EqualFold(f.VoucherType, "Credit Note") {

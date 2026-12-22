@@ -98,4 +98,65 @@ func registerSpec3Routes(priv chi.Router, d ServerDeps) {
 		}
 		WriteJSON(w, http.StatusOK, res)
 	})
+
+	priv.Post("/review/items/{itemId}/preview-edit", func(w http.ResponseWriter, r *http.Request) {
+		itemID, err := uuid.Parse(chi.URLParam(r, "itemId"))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid Review Item ID", err.Error())
+			return
+		}
+		var body struct {
+			EditedFields []review.EditedField `json:"edited_fields"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_json", "Invalid Edit Preview Payload", err.Error())
+			return
+		}
+		preview, err := d.Review.PreviewEditImpact(r.Context(), itemID, body.EditedFields)
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "preview_failed", "Failed to Preview Edit Impact", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, preview)
+	})
+
+	// Client Queries Workflow
+	priv.Get("/client-queries", func(w http.ResponseWriter, r *http.Request) {
+		var cid *uuid.UUID
+		if raw := r.URL.Query().Get("company_id"); raw != "" {
+			if parsed, err := uuid.Parse(raw); err == nil {
+				cid = &parsed
+			}
+		}
+		actor, _ := auth.PrincipalFromContext(r.Context())
+		list, err := d.Review.ListClientQueries(r.Context(), cid, r.URL.Query().Get("status"), actor)
+		if err != nil {
+			WriteProblem(w, r, http.StatusInternalServerError, "queries_failed", "Failed to List Client Queries", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"queries": list})
+	})
+
+	priv.With(auth.RequireRoles(auth.RoleCA, auth.RoleManager)).Post("/client-queries/{queryId}/respond", func(w http.ResponseWriter, r *http.Request) {
+		qid, err := uuid.Parse(chi.URLParam(r, "queryId"))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid Query ID", err.Error())
+			return
+		}
+		var body struct {
+			ClientResponse string `json:"client_response"`
+			Close          bool   `json:"close"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_json", "Invalid Response Payload", err.Error())
+			return
+		}
+		actor, _ := auth.PrincipalFromContext(r.Context())
+		updated, err := d.Review.RespondClientQuery(r.Context(), actor, qid, body.ClientResponse, body.Close, middleware.GetReqID(r.Context()))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "respond_failed", "Failed to Update Client Query", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, updated)
+	})
 }

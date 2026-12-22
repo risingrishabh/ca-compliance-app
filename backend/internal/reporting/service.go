@@ -2,6 +2,7 @@ package reporting
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/audit"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/auth"
+	"github.com/shopspring/decimal"
 )
 
 type Filter struct {
@@ -43,16 +45,30 @@ type ChartSpec struct {
 	Series     []ChartSeries `json:"series"`
 }
 
+type BalanceSheetSummary struct {
+	DebtorsPaise            int64  `json:"debtors_paise"`
+	CreditorsPaise          int64  `json:"creditors_paise"`
+	CashAndBankPaise        int64  `json:"cash_and_bank_paise"`
+	CurrentAssetsPaise      int64  `json:"current_assets_paise"`
+	CurrentLiabilitiesPaise int64  `json:"current_liabilities_paise"`
+	FixedAssetsPaise        int64  `json:"fixed_assets_paise"`
+	EquityAndReservesPaise  int64  `json:"equity_and_reserves_paise"`
+	CurrentRatio            string `json:"current_ratio"`
+	DebtorDays              int64  `json:"debtor_days"`
+	CreditorDays            int64  `json:"creditor_days"`
+}
+
 type ReportDataset struct {
-	ReportKey     string           `json:"report_key"`
-	Title         string           `json:"title"`
-	Description   string           `json:"description"`
-	FinancialYear string           `json:"financial_year"`
-	DataAsOf      time.Time        `json:"data_as_of"`
-	KPIs          []KPI            `json:"kpis"`
-	Chart         ChartSpec        `json:"chart"`
-	Columns       []Column         `json:"columns"`
-	Rows          []map[string]any `json:"rows"`
+	ReportKey     string               `json:"report_key"`
+	Title         string               `json:"title"`
+	Description   string               `json:"description"`
+	FinancialYear string               `json:"financial_year"`
+	DataAsOf      time.Time            `json:"data_as_of"`
+	KPIs          []KPI                `json:"kpis"`
+	BalanceSheet  *BalanceSheetSummary `json:"balance_sheet,omitempty"`
+	Chart         ChartSpec            `json:"chart"`
+	Columns       []Column             `json:"columns"`
+	Rows          []map[string]any     `json:"rows"`
 }
 
 type Service struct {
@@ -839,10 +855,64 @@ func (s *Service) reportMonthlyMIS(ctx context.Context, f Filter, traineeID *uui
 		})
 	}
 
+	// Aggregate Balance Sheet snapshot & deterministic financial ratios from tally_financial_snapshots
+	bsSQL := `
+		SELECT s.lines_jsonb
+		FROM tally_financial_snapshots s
+		JOIN companies c ON c.id = s.company_id
+		WHERE s.financial_year = $1 AND s.snapshot_type = 'balance_sheet'
+	`
+	bsArgs := []any{f.FinancialYear}
+	bsIdx := 2
+	if f.CompanyID != nil {
+		bsSQL += fmt.Sprintf(` AND s.company_id = $%d`, bsIdx)
+		bsArgs = append(bsArgs, *f.CompanyID)
+		bsIdx++
+	}
+	if traineeID != nil {
+		bsSQL += fmt.Sprintf(` AND c.assigned_trainee_id = $%d`, bsIdx)
+		bsArgs = append(bsArgs, *traineeID)
+	}
+	var bsSummary *BalanceSheetSummary
+	if bsRows, err := s.pool.Query(ctx, bsSQL, bsArgs...); err == nil {
+		agg := BalanceSheetSummary{CurrentRatio: "N/A"}
+		hasBS := false
+		for bsRows.Next() {
+			var raw []byte
+			if err := bsRows.Scan(&raw); err == nil {
+				var m map[string]any
+				if json.Unmarshal(raw, &m) == nil {
+					hasBS = true
+					agg.DebtorsPaise += jsonInt64(m["debtors_paise"])
+					agg.CreditorsPaise += jsonInt64(m["creditors_paise"])
+					agg.CashAndBankPaise += jsonInt64(m["cash_and_bank_paise"])
+					agg.CurrentAssetsPaise += jsonInt64(m["current_assets_paise"])
+					agg.CurrentLiabilitiesPaise += jsonInt64(m["current_liabilities_paise"])
+					agg.FixedAssetsPaise += jsonInt64(m["fixed_assets_paise"])
+					agg.EquityAndReservesPaise += jsonInt64(m["equity_and_reserves_paise"])
+				}
+			}
+		}
+		bsRows.Close()
+		if hasBS {
+			if agg.CurrentLiabilitiesPaise > 0 {
+				cr := decimal.NewFromInt(agg.CurrentAssetsPaise).Div(decimal.NewFromInt(agg.CurrentLiabilitiesPaise))
+				agg.CurrentRatio = cr.StringFixed(2) + "x"
+			}
+			if totalRev > 0 && agg.DebtorsPaise > 0 {
+				agg.DebtorDays = decimal.NewFromInt(agg.DebtorsPaise).Mul(decimal.NewFromInt(365)).Div(decimal.NewFromInt(totalRev)).Round(0).IntPart()
+			}
+			if totalCost > 0 && agg.CreditorsPaise > 0 {
+				agg.CreditorDays = decimal.NewFromInt(agg.CreditorsPaise).Mul(decimal.NewFromInt(365)).Div(decimal.NewFromInt(totalCost)).Round(0).IntPart()
+			}
+			bsSummary = &agg
+		}
+	}
+
 	return ReportDataset{
 		ReportKey:     "monthly_mis",
-		Title:         "Monthly MIS (P&L & Margin Trend from Tally)",
-		Description:   "Monthly revenue, direct costs, gross profit, operating expenses, and EBITDA derived directly from Tally books.",
+		Title:         "Monthly MIS (P&L, Margin Trend & Balance Sheet Ratios)",
+		Description:   "Monthly revenue, direct costs, gross profit, operating expenses, EBITDA, and Balance Sheet ratios derived directly from Tally books.",
 		FinancialYear: f.FinancialYear,
 		DataAsOf:      time.Now().UTC(),
 		KPIs: []KPI{
@@ -851,6 +921,7 @@ func (s *Service) reportMonthlyMIS(ctx context.Context, f Filter, traineeID *uui
 			{Label: "Operating Expenses", Value: totalOpex, FormatType: "money_paise"},
 			{Label: "EBITDA", Value: totalRev - totalCost - totalOpex, FormatType: "money_paise"},
 		},
+		BalanceSheet: bsSummary,
 		Chart: ChartSpec{
 			Title:      "Monthly Revenue & EBITDA Trend",
 			ValueUnit:  "money_paise",
@@ -870,6 +941,17 @@ func (s *Service) reportMonthlyMIS(ctx context.Context, f Filter, traineeID *uui
 		},
 		Rows: nonNilRows(outRows),
 	}, nil
+}
+
+func jsonInt64(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	default:
+		return 0
+	}
 }
 
 func (s *Service) reportFilingHistory(ctx context.Context, f Filter, traineeID *uuid.UUID) (ReportDataset, error) {

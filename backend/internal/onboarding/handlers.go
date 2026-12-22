@@ -27,6 +27,7 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 	r.Get("/companies", h.handleListCompanies)
 	r.Post("/companies", h.handleCreateCompany)
 	r.Get("/companies/{companyId}", h.handleGetCompany)
+	r.Patch("/companies/{companyId}", h.handleUpdateCompany)
 	r.Put("/companies/{companyId}/onboarding-answers", h.handleSaveOnboardingAnswers)
 	r.Get("/companies/{companyId}/applicable-forms", h.handleGetApplicableForms)
 	r.Get("/companies/{companyId}/calendar", h.handleGetCalendar)
@@ -35,6 +36,8 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 	r.Post("/companies/{companyId}/recheck-thresholds", h.handleMonthlyRecheck)
 
 	r.Get("/rules/applicability", h.handleGetRuleCatalog)
+	r.With(auth.RequireRoles(auth.RoleCA)).Post("/rules/applicability/{ruleId}/verify", h.handleVerifyRule)
+	r.With(auth.RequireRoles(auth.RoleAdmin, auth.RoleCA)).Put("/rules/thresholds", h.handleUpsertThreshold)
 	r.With(auth.RequireRoles(auth.RoleAdmin, auth.RoleCA)).Post("/rules/extensions", h.handleCreateExtension)
 }
 
@@ -316,5 +319,63 @@ func (h *Handlers) handleCreateExtension(w http.ResponseWriter, r *http.Request)
 		"obligations_updated": affected,
 		"notification_ref":    body.NotificationRef,
 	})
+}
+
+func (h *Handlers) handleUpdateCompany(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "companyId"))
+	if err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid Company ID", "companyId must be a valid UUID.")
+		return
+	}
+	var body CompanyProfile
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "invalid_json", "Invalid Company Update Payload", err.Error())
+		return
+	}
+	actor, _ := auth.PrincipalFromContext(r.Context())
+	updated, err := h.svc.UpdateCompany(r.Context(), actor, id, body, middleware.GetReqID(r.Context()))
+	if err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "company_update_failed", "Could Not Update Company", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, updated)
+}
+
+func (h *Handlers) handleVerifyRule(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(chi.URLParam(r, "ruleId"))
+	if err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid Rule ID", err.Error())
+		return
+	}
+	actor, _ := auth.PrincipalFromContext(r.Context())
+	rule, err := h.svc.VerifyApplicabilityRule(r.Context(), actor, id, middleware.GetReqID(r.Context()))
+	if err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "verify_rule_failed", "Could Not Verify Rule", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, rule)
+}
+
+func (h *Handlers) handleUpsertThreshold(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		FinancialYear string `json:"financial_year"`
+		ThresholdKey  string `json:"threshold_key"`
+		ValueInt64    int64  `json:"value_int64"`
+		Unit          string `json:"unit"`
+		StatutoryRef  string `json:"statutory_ref"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "invalid_json", "Invalid Threshold Payload", err.Error())
+		return
+	}
+	if body.FinancialYear == "" {
+		body.FinancialYear = "2026-27"
+	}
+	actor, _ := auth.PrincipalFromContext(r.Context())
+	if err := h.svc.UpsertStatutoryThreshold(r.Context(), actor, body.FinancialYear, body.ThresholdKey, body.ValueInt64, body.Unit, body.StatutoryRef, middleware.GetReqID(r.Context())); err != nil {
+		httpx.WriteProblem(w, r, http.StatusBadRequest, "threshold_update_failed", "Could Not Update Threshold", err.Error())
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"status": "updated", "threshold_key": body.ThresholdKey, "value_int64": body.ValueInt64})
 }
 

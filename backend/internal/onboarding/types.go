@@ -170,14 +170,16 @@ func (f FormDefinition) LabelForFY(fy string) string {
 }
 
 type ApplicabilityRule struct {
-	ID             uuid.UUID `json:"id"`
-	RuleCode       string    `json:"rule_code"`
-	FormCode       string    `json:"form_code"`
-	Version        int       `json:"version"`
-	ExprCondition  string    `json:"expr_condition"`
-	SupersedesForm string    `json:"supersedes_form,omitempty"`
-	ReasonTemplate string    `json:"reason_template"`
-	IsActive       bool      `json:"is_active"`
+	ID             uuid.UUID  `json:"id"`
+	RuleCode       string     `json:"rule_code"`
+	FormCode       string     `json:"form_code"`
+	Version        int        `json:"version"`
+	ExprCondition  string     `json:"expr_condition"`
+	SupersedesForm string     `json:"supersedes_form,omitempty"`
+	ReasonTemplate string     `json:"reason_template"`
+	IsActive       bool       `json:"is_active"`
+	CAVerifiedBy   *uuid.UUID `json:"ca_verified_by,omitempty"`
+	CAVerifiedAt   *time.Time `json:"ca_verified_at,omitempty"`
 }
 
 type ApplicableForm struct {

@@ -18,6 +18,8 @@ export function ReviewQueuePage() {
   const companyFilter = searchParams.get('company_id') ?? '';
 
   const [typeFilter, setTypeFilter] = useState<string>('');
+  const [showQueries, setShowQueries] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
   const [reasonText, setReasonText] = useState('');
@@ -33,6 +35,11 @@ export function ReviewQueuePage() {
       }),
   });
 
+  const queriesQ = useQuery({
+    queryKey: ['client-queries', companyFilter],
+    queryFn: () => reviewApi.listClientQueries(companyFilter || undefined, 'all'),
+  });
+
   const findingQ = useQuery({
     queryKey: ['finding-detail', selectedFindingId],
     queryFn: () => reviewApi.getFindingDetail(selectedFindingId!),
@@ -40,8 +47,22 @@ export function ReviewQueuePage() {
   });
 
   const items = queueQ.data?.items ?? [];
+  const clientQueries = queriesQ.data?.queries ?? [];
   const canApprove = Boolean(session?.permissions.can_approve_form);
   const canReview = Boolean(session?.permissions.can_review_and_query);
+
+  const handleQueryReply = async (queryId: string, close: boolean) => {
+    setErrorMsg(null);
+    try {
+      await reviewApi.respondClientQuery(queryId, replyDrafts[queryId] ?? '', close);
+      setFeedback(close ? 'Client query closed.' : 'Client response recorded and linked review item re-opened.');
+      setReplyDrafts((prev) => ({ ...prev, [queryId]: '' }));
+      await queryClient.invalidateQueries({ queryKey: ['client-queries'] });
+      await queryClient.invalidateQueries({ queryKey: ['review-queue'] });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to update client query');
+    }
+  };
 
   const runAction = async (
     itemId: string,
@@ -60,6 +81,7 @@ export function ReviewQueuePage() {
       }
       await queryClient.invalidateQueries({ queryKey: ['review-queue'] });
       await queryClient.invalidateQueries({ queryKey: ['review-overview'] });
+      await queryClient.invalidateQueries({ queryKey: ['client-queries'] });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Action failed');
     }
@@ -80,10 +102,10 @@ export function ReviewQueuePage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">CA Review Task Queue</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Spec 3 — Live inbox of prepared forms, risk flags, Tally push previews, and new-form alerts (FY {financialYear}).
+            Spec 3 — Live inbox of prepared forms, risk flags, Tally push previews, new-form alerts, and client queries (FY {financialYear}).
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {[
             { id: '', label: 'All Open' },
             { id: 'reconciliation_finding', label: 'Risk Flags' },
@@ -91,16 +113,76 @@ export function ReviewQueuePage() {
             { id: 'tally_push_preview', label: 'Tally Pushes' },
             { id: 'new_form_alert', label: 'New Form Alerts' },
           ].map((f) => (
-            <Button key={f.id} size="sm" variant={typeFilter === f.id ? 'default' : 'outline'} onClick={() => setTypeFilter(f.id)}>
+            <Button
+              key={f.id}
+              size="sm"
+              variant={!showQueries && typeFilter === f.id ? 'default' : 'outline'}
+              onClick={() => {
+                setShowQueries(false);
+                setTypeFilter(f.id);
+              }}
+            >
               {f.label}
             </Button>
           ))}
+          <Button size="sm" variant={showQueries ? 'default' : 'outline'} onClick={() => setShowQueries(true)}>
+            Client Queries ({clientQueries.filter((q) => q.status === 'open').length})
+          </Button>
         </div>
       </div>
 
       {feedback && <div className="rounded-md border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-800">{feedback}</div>}
       {errorMsg && <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">{errorMsg}</div>}
 
+      {showQueries ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Client Queries Tracker ({clientQueries.length})</CardTitle>
+            <CardDescription>Track questions raised via Ask Client, record client replies, and automatically re-open linked review items.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {clientQueries.length === 0 ? (
+              <p className="text-sm text-slate-500 py-6 text-center">No client queries logged yet.</p>
+            ) : (
+              clientQueries.map((q) => (
+                <div key={q.id} className="rounded-lg border border-slate-200 p-4 space-y-2 text-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">{q.company_name}</span>
+                    <Badge variant={q.status === 'open' ? 'medium' : 'low'} className="uppercase text-[10px]">
+                      {q.status}
+                    </Badge>
+                  </div>
+                  <p className="text-slate-800">{q.question_text}</p>
+                  <div className="text-xs text-slate-500">
+                    Asked by {q.asked_by_name} on {String(q.asked_at).slice(0, 10)}
+                  </div>
+                  {q.client_response && (
+                    <div className="rounded bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
+                      <strong>Client Response:</strong> {q.client_response}
+                    </div>
+                  )}
+                  {canReview && q.status !== 'closed' && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Input
+                        className="flex-1 min-w-[220px]"
+                        placeholder="Record client explanation / supporting confirmation..."
+                        value={replyDrafts[q.id] ?? ''}
+                        onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                      />
+                      <Button size="sm" onClick={() => void handleQueryReply(q.id, false)}>
+                        Save Reply &amp; Re-Open Item
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => void handleQueryReply(q.id, true)}>
+                        Close Query
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
+      ) : (
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-5">
         {/* Queue list */}
         <Card className="lg:col-span-2">
@@ -271,6 +353,7 @@ export function ReviewQueuePage() {
           </CardContent>
         </Card>
       </div>
+      )}
     </div>
   );
 }

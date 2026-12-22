@@ -34,6 +34,23 @@ export interface DirectorInput {
   dsc_expiry_date?: string;
 }
 
+export interface AuditorInput {
+  firm_name: string;
+  frn: string;
+  partner_name: string;
+  membership_number: string;
+  appointment_fy: string;
+  tenure_years: number;
+}
+
+export interface FiledFormHistory {
+  form_code: string;
+  scope_key?: string;
+  period_key: string;
+  filed_date: string;
+  acknowledgement_number: string;
+}
+
 export interface CompanyProfile {
   id?: string;
   legal_name: string;
@@ -52,6 +69,7 @@ export interface CompanyProfile {
   onboarding_date: string;
   gstins: GSTINInput[];
   directors: DirectorInput[];
+  auditors?: AuditorInput[];
 }
 
 export interface OnboardingAnswers {
@@ -99,6 +117,7 @@ export interface OnboardingAnswers {
   esic_registered: boolean;
   pt_states: string[];
   lwf_states: string[];
+  filed_forms?: FiledFormHistory[];
 }
 
 export interface ApplicableForm {
@@ -146,6 +165,35 @@ export interface EvaluationSummary {
   document_checklist: DocumentRequirement[];
 }
 
+export interface ApplicabilityRuleItem {
+  id: string;
+  rule_code: string;
+  form_code: string;
+  version: number;
+  expr_condition: string;
+  supersedes_form?: string;
+  reason_template: string;
+  is_active: boolean;
+  ca_verified_by?: string;
+  ca_verified_at?: string;
+}
+
+export interface DueDateExtensionItem {
+  form_code: string;
+  financial_year: string;
+  period_key: string;
+  state_code?: string;
+  extended_due_date: string;
+  notification_ref: string;
+}
+
+export interface RuleCatalogResponse {
+  financial_year: string;
+  thresholds: Record<string, number>;
+  rules: ApplicabilityRuleItem[];
+  extensions: DueDateExtensionItem[];
+}
+
 async function reqJSON<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     credentials: 'include',
@@ -166,6 +214,8 @@ export const onboardingApi = {
   getCompany: (id: string) => reqJSON<CompanyProfile>(`/api/v1/companies/${id}`),
   createCompany: (payload: CompanyProfile) =>
     reqJSON<CompanyProfile>('/api/v1/companies', { method: 'POST', body: JSON.stringify(payload) }),
+  updateCompany: (id: string, payload: Partial<CompanyProfile>) =>
+    reqJSON<CompanyProfile>(`/api/v1/companies/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   evaluateOnboarding: (companyId: string, financialYear: string, answers: OnboardingAnswers) =>
     reqJSON<EvaluationSummary>(`/api/v1/companies/${companyId}/onboarding-answers`, {
       method: 'PUT',
@@ -201,4 +251,15 @@ export const onboardingApi = {
       `/api/v1/companies/${companyId}/recheck-thresholds`,
       { method: 'POST', body: JSON.stringify({ financial_year: fy, ...delta }) },
     ),
+  getRuleCatalog: (fy: string) =>
+    reqJSON<RuleCatalogResponse>(`/api/v1/rules/applicability?fy=${encodeURIComponent(fy)}`),
+  verifyRule: (ruleId: string) =>
+    reqJSON<ApplicabilityRuleItem>(`/api/v1/rules/applicability/${ruleId}/verify`, { method: 'POST' }),
+  upsertThreshold: (payload: { financial_year: string; threshold_key: string; value_int64: number; unit: string; statutory_ref: string }) =>
+    reqJSON<{ status: string }>('/api/v1/rules/thresholds', { method: 'PUT', body: JSON.stringify(payload) }),
+  createExtension: (payload: { form_code: string; financial_year: string; period_key: string; state_code?: string; extended_due_date: string; notification_ref: string }) =>
+    reqJSON<{ obligations_updated: number; notification_ref: string }>('/api/v1/rules/extensions', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

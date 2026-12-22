@@ -1,7 +1,14 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { onboardingApi, type CompanyProfile, type OnboardingAnswers } from '@/api/onboarding';
+import { Plus, Trash2 } from 'lucide-react';
+import {
+  onboardingApi,
+  type AuditorInput,
+  type CompanyProfile,
+  type FiledFormHistory,
+  type OnboardingAnswers,
+} from '@/api/onboarding';
 import { useAuth } from '@/features/auth/AuthContext';
 import { parseINRToPaise } from '@/lib/format';
 import { Button } from '@/components/ui/button';
@@ -9,6 +16,19 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 
 const TDS_PAYMENT_OPTIONS = ['salary', 'rent', 'contractors', 'professionals', 'commission', 'interest', 'non_residents'];
+
+interface GSTINRow {
+  gstin: string;
+  filing_frequency: 'monthly' | 'qrmp';
+  registration_type: string;
+}
+
+interface DirectorRow {
+  full_name: string;
+  din: string;
+  pan: string;
+  designation: string;
+}
 
 export function OnboardingWizard() {
   const navigate = useNavigate();
@@ -31,13 +51,13 @@ export function OnboardingWizard() {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [software, setSoftware] = useState<'tally' | 'other' | 'none'>('tally');
-  const [gstin, setGstin] = useState('');
-  const [gstFreq, setGstFreq] = useState<'monthly' | 'qrmp'>('monthly');
-  const [directorName, setDirectorName] = useState('');
-  const [directorDIN, setDirectorDIN] = useState('');
-  const [directorPAN, setDirectorPAN] = useState('');
 
-  // Step 2: Branching questionnaire (Sections A-G)
+  // Dynamic multi-GSTIN, multi-Director, and Statutory Auditor rows
+  const [gstinRows, setGstinRows] = useState<GSTINRow[]>([{ gstin: '', filing_frequency: 'monthly', registration_type: 'regular' }]);
+  const [directorRows, setDirectorRows] = useState<DirectorRow[]>([{ full_name: '', din: '', pan: '', designation: 'Director' }]);
+  const [auditors, setAuditors] = useState<AuditorInput[]>([]);
+
+  // Step 2: Branching questionnaire (Sections A-H)
   const [isSmallCompany, setIsSmallCompany] = useState(true);
   const [hasSubsidiaries, setHasSubsidiaries] = useState(false);
   const [isDPIITStartup, setIsDPIITStartup] = useState(false);
@@ -72,6 +92,9 @@ export function OnboardingWizard() {
   const [ptStatesCSV, setPtStatesCSV] = useState('MH');
   const [lwfStatesCSV, setLwfStatesCSV] = useState('');
 
+  // Section H: Pre-filed history in current FY
+  const [filedForms, setFiledForms] = useState<FiledFormHistory[]>([]);
+
   const isCompany = entityType === 'pvt_ltd' || entityType === 'public_ltd' || entityType === 'opc';
 
   const toggleTDSType = (val: string) => {
@@ -82,6 +105,32 @@ export function OnboardingWizard() {
     setError(null);
     setSubmitting(true);
     try {
+      const validGSTINs = gstinRows
+        .filter((g) => g.gstin.trim().length > 0)
+        .map((g) => ({
+          gstin: g.gstin.trim().toUpperCase(),
+          state_code: g.gstin.trim().slice(0, 2) || stateCode,
+          registration_type: g.registration_type || 'regular',
+          filing_frequency: g.filing_frequency,
+          qrmp_due_day: 22,
+          effective_from: doi,
+        }));
+
+      const validDirectors = directorRows
+        .filter((d) => d.full_name.trim().length > 0)
+        .map((d) => ({
+          full_name: d.full_name.trim(),
+          din: d.din.trim(),
+          pan: (d.pan.trim() || pan.trim()).toUpperCase(),
+          designation: d.designation.trim() || 'Director',
+          email: email.trim(),
+          mobile: phone.trim(),
+          is_authorised_signatory: true,
+          has_dsc: true,
+        }));
+
+      const validAuditors = auditors.filter((a) => a.firm_name.trim().length > 0);
+
       const profile: CompanyProfile = {
         legal_name: legalName.trim(),
         trade_name: legalName.trim(),
@@ -97,32 +146,9 @@ export function OnboardingWizard() {
         accounting_software: software,
         books_maintained_upto: onboardingDate,
         onboarding_date: onboardingDate,
-        gstins: gstin.trim()
-          ? [
-              {
-                gstin: gstin.trim().toUpperCase(),
-                state_code: gstin.trim().slice(0, 2) || stateCode,
-                registration_type: 'regular',
-                filing_frequency: gstFreq,
-                qrmp_due_day: 22,
-                effective_from: doi,
-              },
-            ]
-          : [],
-        directors: directorName.trim()
-          ? [
-              {
-                full_name: directorName.trim(),
-                din: directorDIN.trim(),
-                pan: (directorPAN.trim() || pan.trim()).toUpperCase(),
-                designation: 'Director',
-                email: email.trim(),
-                mobile: phone.trim(),
-                is_authorised_signatory: true,
-                has_dsc: true,
-              },
-            ]
-          : [],
+        gstins: validGSTINs,
+        directors: validDirectors,
+        auditors: validAuditors,
       };
 
       const created = await onboardingApi.createCompany(profile);
@@ -147,7 +173,7 @@ export function OnboardingWizard() {
         total_employees: totalEmployees,
         employees_earning_upto_21000: totalEmployees > 0 ? empUpto21k : 0,
         uses_contract_labour: usesContractLabour,
-        gst_registered: gstRegistered || Boolean(gstin.trim()),
+        gst_registered: gstRegistered || validGSTINs.length > 0,
         gst_turnover_above_5cr: gstAbove5Cr,
         has_exports: hasExports,
         common_costs_across_gstins: commonISD,
@@ -178,6 +204,7 @@ export function OnboardingWizard() {
           .split(',')
           .map((s) => s.trim().toUpperCase())
           .filter(Boolean),
+        filed_forms: filedForms.filter((f) => f.form_code && f.period_key && f.acknowledgement_number),
       };
 
       await onboardingApi.evaluateOnboarding(companyId, financialYear, answers);
@@ -195,7 +222,7 @@ export function OnboardingWizard() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Onboard New Company (FY {financialYear})</h1>
         <p className="text-sm text-slate-500 mt-1">
-          Step {step} of 2 — {step === 1 ? 'Statutory Company Details & Registrations' : 'Branching Applicability Questionnaire'}
+          Step {step} of 2 — {step === 1 ? 'Statutory Company Details, GSTINs, Directors & Auditors' : 'Branching Applicability Questionnaire & Pre-Filed History'}
         </p>
       </div>
 
@@ -207,9 +234,9 @@ export function OnboardingWizard() {
         <Card>
           <CardHeader>
             <CardTitle>Company Details (Spec 1.2)</CardTitle>
-            <CardDescription>Enter PAN, GSTIN, entity type, accounting software, and onboarding date (controls backlog detection).</CardDescription>
+            <CardDescription>Enter PAN, multi-state GSTINs, directors, auditors, accounting software, and onboarding date.</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-4">
+          <CardContent className="space-y-6">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="text-xs font-medium text-slate-700">Legal Name *</label>
@@ -265,21 +292,6 @@ export function OnboardingWizard() {
                 <Input type="date" value={onboardingDate} onChange={(e) => setOnboardingDate(e.target.value)} />
               </div>
               <div>
-                <label className="text-xs font-medium text-slate-700">Primary GSTIN (optional)</label>
-                <Input value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} placeholder="27AAACN1234A1Z5" maxLength={15} />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-700">GST Filing Cadence</label>
-                <select
-                  value={gstFreq}
-                  onChange={(e) => setGstFreq(e.target.value as 'monthly' | 'qrmp')}
-                  className="flex h-9 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
-                >
-                  <option value="monthly">Monthly</option>
-                  <option value="qrmp">QRMP (Quarterly GSTR-1/3B + Monthly PMT-06)</option>
-                </select>
-              </div>
-              <div>
                 <label className="text-xs font-medium text-slate-700">Work Email *</label>
                 <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="finance@company.in" />
               </div>
@@ -291,14 +303,166 @@ export function OnboardingWizard() {
                 <label className="text-xs font-medium text-slate-700">Registered State Code</label>
                 <Input value={stateCode} onChange={(e) => setStateCode(e.target.value)} placeholder="27" maxLength={2} />
               </div>
-              <div>
-                <label className="text-xs font-medium text-slate-700">Director Name &amp; DIN</label>
-                <div className="flex gap-2">
-                  <Input value={directorName} onChange={(e) => setDirectorName(e.target.value)} placeholder="Director Name" />
-                  <Input value={directorDIN} onChange={(e) => setDirectorDIN(e.target.value)} placeholder="DIN (8d)" className="w-32" />
-                </div>
-                <input type="hidden" value={directorPAN} onChange={(e) => setDirectorPAN(e.target.value)} />
+            </div>
+
+            {/* Dynamic Multi-GSTIN Rows */}
+            <div className="border-t border-slate-200 pt-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-slate-900">GST Registrations (Multi-State GSTINs)</h4>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setGstinRows((p) => [...p, { gstin: '', filing_frequency: 'monthly', registration_type: 'regular' }])}
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add GSTIN
+                </Button>
               </div>
+              {gstinRows.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-1 md:grid-cols-4 gap-2 items-center">
+                  <Input
+                    value={row.gstin}
+                    onChange={(e) =>
+                      setGstinRows((p) => p.map((r, i) => (i === idx ? { ...r, gstin: e.target.value.toUpperCase() } : r)))
+                    }
+                    placeholder="27AAACN1234A1Z5"
+                    maxLength={15}
+                  />
+                  <select
+                    value={row.registration_type}
+                    onChange={(e) =>
+                      setGstinRows((p) => p.map((r, i) => (i === idx ? { ...r, registration_type: e.target.value } : r)))
+                    }
+                    className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm"
+                  >
+                    <option value="regular">Regular</option>
+                    <option value="composition">Composition</option>
+                    <option value="isd">ISD</option>
+                    <option value="sez">SEZ</option>
+                  </select>
+                  <select
+                    value={row.filing_frequency}
+                    onChange={(e) =>
+                      setGstinRows((p) =>
+                        p.map((r, i) => (i === idx ? { ...r, filing_frequency: e.target.value as 'monthly' | 'qrmp' } : r)),
+                      )
+                    }
+                    className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm"
+                  >
+                    <option value="monthly">Monthly</option>
+                    <option value="qrmp">QRMP (Quarterly + PMT-06)</option>
+                  </select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setGstinRows((p) => p.filter((_, i) => i !== idx))}
+                    disabled={gstinRows.length === 1}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-slate-500" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            {/* Dynamic Multi-Director Rows */}
+            <div className="border-t border-slate-200 pt-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-slate-900">Directors / Designated Partners (for DIR-3 KYC)</h4>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setDirectorRows((p) => [...p, { full_name: '', din: '', pan: '', designation: 'Director' }])}
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add Director
+                </Button>
+              </div>
+              {directorRows.map((row, idx) => (
+                <div key={idx} className="grid grid-cols-1 md:grid-cols-4 gap-2 items-center">
+                  <Input
+                    value={row.full_name}
+                    onChange={(e) =>
+                      setDirectorRows((p) => p.map((r, i) => (i === idx ? { ...r, full_name: e.target.value } : r)))
+                    }
+                    placeholder="Full Name"
+                  />
+                  <Input
+                    value={row.din}
+                    onChange={(e) =>
+                      setDirectorRows((p) => p.map((r, i) => (i === idx ? { ...r, din: e.target.value } : r)))
+                    }
+                    placeholder="DIN (8 digits)"
+                    maxLength={8}
+                  />
+                  <Input
+                    value={row.pan}
+                    onChange={(e) =>
+                      setDirectorRows((p) => p.map((r, i) => (i === idx ? { ...r, pan: e.target.value.toUpperCase() } : r)))
+                    }
+                    placeholder="Director PAN"
+                    maxLength={10}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setDirectorRows((p) => p.filter((_, i) => i !== idx))}
+                    disabled={directorRows.length === 1}
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-slate-500" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            {/* Statutory Auditor Rows */}
+            <div className="border-t border-slate-200 pt-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-slate-900">Statutory Auditor (Optional — for ADT-1)</h4>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setAuditors((p) => [
+                      ...p,
+                      { firm_name: '', frn: '', partner_name: '', membership_number: '', appointment_fy: financialYear, tenure_years: 5 },
+                    ])
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add Auditor
+                </Button>
+              </div>
+              {auditors.map((aud, idx) => (
+                <div key={idx} className="grid grid-cols-1 md:grid-cols-5 gap-2 items-center">
+                  <Input
+                    value={aud.firm_name}
+                    onChange={(e) => setAuditors((p) => p.map((a, i) => (i === idx ? { ...a, firm_name: e.target.value } : a)))}
+                    placeholder="Audit Firm Name"
+                  />
+                  <Input
+                    value={aud.frn}
+                    onChange={(e) => setAuditors((p) => p.map((a, i) => (i === idx ? { ...a, frn: e.target.value } : a)))}
+                    placeholder="FRN"
+                  />
+                  <Input
+                    value={aud.partner_name}
+                    onChange={(e) => setAuditors((p) => p.map((a, i) => (i === idx ? { ...a, partner_name: e.target.value } : a)))}
+                    placeholder="Partner Name"
+                  />
+                  <Input
+                    value={aud.membership_number}
+                    onChange={(e) =>
+                      setAuditors((p) => p.map((a, i) => (i === idx ? { ...a, membership_number: e.target.value } : a)))
+                    }
+                    placeholder="ICAI Mem No"
+                  />
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setAuditors((p) => p.filter((_, i) => i !== idx))}>
+                    <Trash2 className="h-3.5 w-3.5 text-slate-500" />
+                  </Button>
+                </div>
+              ))}
             </div>
 
             <div className="flex justify-end pt-4">
@@ -424,6 +588,65 @@ export function OnboardingWizard() {
                 <label className="text-xs text-slate-600">LWF Applicable States (comma-separated)</label>
                 <Input value={lwfStatesCSV} onChange={(e) => setLwfStatesCSV(e.target.value)} />
               </div>
+            </div>
+
+            {/* Section H: Pre-Filed History */}
+            <div className="border-t border-slate-200 pt-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h4 className="font-semibold text-slate-900">H. Already-Filed Forms in FY {financialYear} (Optional)</h4>
+                  <p className="text-xs text-slate-500">Mark periods already filed before onboarding so they are excluded from Backlog.</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setFiledForms((p) => [
+                      ...p,
+                      { form_code: 'GSTR_1', period_key: '2026-04', filed_date: '2026-05-10', acknowledgement_number: '' },
+                    ])
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add Filed Return
+                </Button>
+              </div>
+              {filedForms.map((ff, idx) => (
+                <div key={idx} className="grid grid-cols-1 md:grid-cols-5 gap-2 items-center">
+                  <select
+                    value={ff.form_code}
+                    onChange={(e) => setFiledForms((p) => p.map((r, i) => (i === idx ? { ...r, form_code: e.target.value } : r)))}
+                    className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs"
+                  >
+                    <option value="GSTR_1">GSTR-1</option>
+                    <option value="GSTR_3B">GSTR-3B</option>
+                    <option value="TDS_RES_Q">Form 140 / 26Q</option>
+                    <option value="TDS_SAL_Q">Form 138 / 24Q</option>
+                    <option value="EPF_ECR">EPF ECR</option>
+                    <option value="ESIC_RETURN">ESIC Return</option>
+                  </select>
+                  <Input
+                    value={ff.period_key}
+                    onChange={(e) => setFiledForms((p) => p.map((r, i) => (i === idx ? { ...r, period_key: e.target.value } : r)))}
+                    placeholder="2026-04 or 2026-Q1"
+                  />
+                  <Input
+                    type="date"
+                    value={ff.filed_date}
+                    onChange={(e) => setFiledForms((p) => p.map((r, i) => (i === idx ? { ...r, filed_date: e.target.value } : r)))}
+                  />
+                  <Input
+                    value={ff.acknowledgement_number}
+                    onChange={(e) =>
+                      setFiledForms((p) => p.map((r, i) => (i === idx ? { ...r, acknowledgement_number: e.target.value } : r)))
+                    }
+                    placeholder="ARN / Token No"
+                  />
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setFiledForms((p) => p.filter((_, i) => i !== idx))}>
+                    <Trash2 className="h-3.5 w-3.5 text-slate-500" />
+                  </Button>
+                </div>
+              ))}
             </div>
 
             <div className="flex items-center justify-between pt-4 border-t border-slate-200">

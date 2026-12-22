@@ -21,6 +21,7 @@ export function FormDetailPage() {
   const [selectedField, setSelectedField] = useState<PreparedFormField | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [draftEdits, setDraftEdits] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof reviewApi.previewEdit>> | null>(null);
   const [reason, setReason] = useState('');
   const [ackNumber, setAckNumber] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -35,6 +36,22 @@ export function FormDetailPage() {
   const form = formQ.data;
   const canApprove = Boolean(session?.permissions.can_approve_form);
 
+  const collectEditedFields = () =>
+    Object.entries(draftEdits)
+      .filter(([, val]) => val.trim() !== '')
+      .map(([field_key, val]) => ({ field_key, value_paise: parseINRToPaise(val) }));
+
+  const handlePreviewEdit = async () => {
+    if (!reviewItemId) return;
+    setErrorMsg(null);
+    try {
+      const res = await reviewApi.previewEdit(reviewItemId, collectEditedFields());
+      setPreview(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Preview failed');
+    }
+  };
+
   const handleEditAndApprove = async () => {
     if (!reviewItemId) {
       setErrorMsg('Open this form from the Review Queue to execute Edit & Approve.');
@@ -43,9 +60,7 @@ export function FormDetailPage() {
     setErrorMsg(null);
     setStatusMsg(null);
     try {
-      const edited_fields = Object.entries(draftEdits)
-        .filter(([, val]) => val.trim() !== '')
-        .map(([field_key, val]) => ({ field_key, value_paise: parseINRToPaise(val) }));
+      const edited_fields = collectEditedFields();
       const res = await reviewApi.executeAction(reviewItemId, {
         action: edited_fields.length > 0 ? 'edit_and_approve' : 'approve',
         reason: reason || 'Approved by Partner CA',
@@ -53,6 +68,7 @@ export function FormDetailPage() {
       });
       setEditMode(false);
       setDraftEdits({});
+      setPreview(null);
       const reverted = res.downstream_reverted_form_ids?.length ?? 0;
       setStatusMsg(
         reverted > 0
@@ -171,12 +187,44 @@ export function FormDetailPage() {
             })}
 
             {editMode && (
-              <div className="pt-4 border-t border-slate-200 space-y-2.5">
+              <div className="pt-4 border-t border-slate-200 space-y-3">
                 <Input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Audit reason for CA edit..." />
-                <Button onClick={() => void handleEditAndApprove()}>
-                  <CheckCircle2 className="h-4 w-4" />
-                  Apply Edits, Recalculate Dependent Forms &amp; Approve
-                </Button>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="outline" onClick={() => void handlePreviewEdit()}>
+                    Preview Downstream Recalculation
+                  </Button>
+                  <Button onClick={() => void handleEditAndApprove()}>
+                    <CheckCircle2 className="h-4 w-4" />
+                    Apply Edits, Recalculate Dependent Forms &amp; Approve
+                  </Button>
+                </div>
+
+                {preview && (
+                  <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-3.5 text-xs space-y-2">
+                    <div className="font-semibold text-amber-900">
+                      Pre-Commit Recalculation Preview ({preview.self_changes?.length ?? 0} cell changes, {preview.downstream_impact?.length ?? 0} downstream form(s) affected)
+                    </div>
+                    {(preview.self_changes ?? []).map((c) => (
+                      <div key={c.field_key} className="flex justify-between text-amber-900 tabular-nums">
+                        <span>{c.label || c.field_key}</span>
+                        <span>{formatINR(c.old_value_paise)} → <strong>{formatINR(c.new_value_paise)}</strong></span>
+                      </div>
+                    ))}
+                    {(preview.downstream_impact ?? []).map((ds) => (
+                      <div key={ds.prepared_form_id} className="border-t border-amber-200 pt-2 space-y-1">
+                        <div className="font-medium text-amber-950">
+                          Downstream {ds.form_code} ({ds.period_key}) — {ds.will_revert_to_under_review ? 'Will revert from Approved → Under Review' : `Status: ${ds.current_status}`}
+                        </div>
+                        {(ds.recalculated_cells ?? []).map((rc) => (
+                          <div key={rc.field_key} className="flex justify-between pl-2 text-amber-900 tabular-nums">
+                            <span>{rc.label}</span>
+                            <span>{formatINR(rc.old_value_paise)} → <strong>{formatINR(rc.new_value_paise)}</strong></span>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 

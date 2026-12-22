@@ -26,9 +26,12 @@ type Config struct {
 	SessionTTL         time.Duration
 	CookieSecure       bool
 
-	StorageDriver   string
-	StorageLocalDir string
-	StorageEncKey   []byte
+	StorageDriver      string
+	StorageLocalDir    string
+	StorageGCSBucket   string
+	StorageGCSPrefix   string
+	StorageGCSEndpoint string
+	StorageEncKey      []byte
 
 	LLMProvider string
 	LLMBaseURL  string
@@ -89,6 +92,9 @@ func Load() (Config, error) {
 		CookieSecure:       strings.EqualFold(getEnv("COOKIE_SECURE", "false"), "true"),
 		StorageDriver:      getEnv("STORAGE_DRIVER", "local_encrypted"),
 		StorageLocalDir:    getEnv("STORAGE_LOCAL_DIR", "./data/files"),
+		StorageGCSBucket:   os.Getenv("STORAGE_GCS_BUCKET"),
+		StorageGCSPrefix:   getEnv("STORAGE_GCS_PREFIX", "ca-compliance"),
+		StorageGCSEndpoint: os.Getenv("STORAGE_GCS_ENDPOINT"),
 		StorageEncKey:      encKey,
 		LLMProvider:        llmProvider,
 		LLMBaseURL:         getEnv("LLM_BASE_URL", "https://api.openai.com/v1"),

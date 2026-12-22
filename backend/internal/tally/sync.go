@@ -57,7 +57,9 @@ type Service struct {
 
 func NewService(pool *pgxpool.Pool, transport Transport, llmGW *llm.SafeGateway, auditLogger *audit.Logger, broker *sse.Broker) *Service {
 	if transport == nil {
-		transport = NewDirectHTTPTransport()
+		transport = NewRouterTransport(pool, NewDirectHTTPTransport())
+	} else if _, ok := transport.(*RouterTransport); !ok && pool != nil {
+		transport = NewRouterTransport(pool, transport)
 	}
 	return &Service{
 		pool:      pool,
@@ -66,6 +68,13 @@ func NewService(pool *pgxpool.Pool, transport Transport, llmGW *llm.SafeGateway,
 		audit:     auditLogger,
 		sse:       broker,
 	}
+}
+
+func resolveTargetURL(conn ConnectionConfig, jobType string) string {
+	if conn.Mode == "cloud_connector" {
+		return ConnectorTargetURI(conn.CompanyID, jobType)
+	}
+	return conn.TallyHostURL
 }
 
 func (s *Service) SetPostPushHook(fn PostPushHook) {
@@ -157,7 +166,7 @@ func (s *Service) SyncCompany(ctx context.Context, actor *auth.Principal, compan
 	// 1. Pull Ledgers (on full sync or first sync)
 	ledgersSynced := 0
 	if syncType == "full" || conn.LastMaxAlterID == 0 {
-		_, lBody, err := s.transport.SendXML(ctx, conn.TallyHostURL, BuildLedgersPullXML(conn.TallyCompanyName))
+		_, lBody, err := s.transport.SendXML(ctx, resolveTargetURL(conn, "pull_ledgers"), BuildLedgersPullXML(conn.TallyCompanyName))
 		if err != nil {
 			s.markSyncFailed(ctx, runID, err.Error())
 			return SyncSummary{}, err
@@ -175,7 +184,11 @@ func (s *Service) SyncCompany(ctx context.Context, actor *auth.Principal, compan
 	}
 
 	// 2. Pull Vouchers (filtered by ALTERID > fromAlterID on incremental sync)
-	_, vBody, err := s.transport.SendXML(ctx, conn.TallyHostURL, BuildVouchersPullXML(conn.TallyCompanyName, fromDate, toDate, fromAlterID))
+	jobType := "pull_incremental"
+	if syncType == "full" {
+		jobType = "pull_full"
+	}
+	_, vBody, err := s.transport.SendXML(ctx, resolveTargetURL(conn, jobType), BuildVouchersPullXML(conn.TallyCompanyName, fromDate, toDate, fromAlterID))
 	if err != nil {
 		s.markSyncFailed(ctx, runID, err.Error())
 		return SyncSummary{}, err
@@ -404,10 +417,12 @@ func (s *Service) refreshTrialBalanceSnapshot(ctx context.Context, companyID uui
 	rows, err := s.pool.Query(ctx, `
 		SELECT
 			e.ledger_name,
+			COALESCE(MAX(l.parent_group), '') AS parent_group,
 			COALESCE(SUM(e.amount_paise) FILTER (WHERE e.is_debit), 0)::BIGINT AS dr_paise,
 			COALESCE(SUM(e.amount_paise) FILTER (WHERE NOT e.is_debit), 0)::BIGINT AS cr_paise
 		FROM tally_voucher_entries e
 		JOIN tally_vouchers v ON v.id = e.voucher_id AND v.financial_year = e.financial_year
+		LEFT JOIN tally_ledgers l ON l.company_id = e.company_id AND lower(l.name) = lower(e.ledger_name)
 		WHERE e.company_id = $1 AND e.financial_year = $2 AND v.is_cancelled = FALSE AND v.is_optional = FALSE
 		GROUP BY e.ledger_name
 		ORDER BY e.ledger_name
@@ -419,27 +434,192 @@ func (s *Service) refreshTrialBalanceSnapshot(ctx context.Context, companyID uui
 
 	type tbLine struct {
 		Ledger       string `json:"ledger"`
+		ParentGroup  string `json:"parent_group,omitempty"`
 		DebitPaise   int64  `json:"debit_paise"`
 		CreditPaise  int64  `json:"credit_paise"`
 		ClosingPaise int64  `json:"closing_paise"`
 	}
 	var lines []tbLine
+	var debtors, creditors, cashBank, currentAssets, currentLiabilities, fixedAssets, equity, revenue, expenses int64
 	for rows.Next() {
 		var l tbLine
-		if err := rows.Scan(&l.Ledger, &l.DebitPaise, &l.CreditPaise); err != nil {
+		if err := rows.Scan(&l.Ledger, &l.ParentGroup, &l.DebitPaise, &l.CreditPaise); err != nil {
 			return err
 		}
 		l.ClosingPaise = l.DebitPaise - l.CreditPaise
 		lines = append(lines, l)
+
+		grp := strings.ToLower(l.ParentGroup)
+		name := strings.ToLower(l.Ledger)
+		switch {
+		case strings.Contains(grp, "debtor") || strings.Contains(name, "debtor") || strings.Contains(name, "receivable"):
+			if l.ClosingPaise > 0 {
+				debtors += l.ClosingPaise
+				currentAssets += l.ClosingPaise
+			}
+		case strings.Contains(grp, "creditor") || strings.Contains(name, "creditor") || strings.Contains(name, "payable"):
+			if l.ClosingPaise < 0 {
+				creditors += -l.ClosingPaise
+				currentLiabilities += -l.ClosingPaise
+			}
+		case strings.Contains(grp, "bank") || strings.Contains(grp, "cash") || strings.Contains(name, "bank") || strings.Contains(name, "cash"):
+			if l.ClosingPaise > 0 {
+				cashBank += l.ClosingPaise
+				currentAssets += l.ClosingPaise
+			}
+		case strings.Contains(grp, "current asset") || strings.Contains(name, "input "):
+			if l.ClosingPaise > 0 {
+				currentAssets += l.ClosingPaise
+			}
+		case strings.Contains(grp, "duties") || strings.Contains(grp, "current liabilit") || strings.Contains(name, "output ") || strings.Contains(name, "tds"):
+			if l.ClosingPaise < 0 {
+				currentLiabilities += -l.ClosingPaise
+			}
+		case strings.Contains(grp, "fixed asset"):
+			if l.ClosingPaise > 0 {
+				fixedAssets += l.ClosingPaise
+			}
+		case strings.Contains(grp, "capital") || strings.Contains(grp, "reserve"):
+			if l.ClosingPaise < 0 {
+				equity += -l.ClosingPaise
+			}
+		case strings.Contains(grp, "sales") || strings.Contains(name, "sales") || strings.Contains(name, "revenue"):
+			if l.ClosingPaise < 0 {
+				revenue += -l.ClosingPaise
+			}
+		case strings.Contains(grp, "purchase") || strings.Contains(grp, "expense") || strings.Contains(name, "purchase") || strings.Contains(name, "expense") || strings.Contains(name, "salary"):
+			if l.ClosingPaise > 0 {
+				expenses += l.ClosingPaise
+			}
+		}
 	}
 	rawJSON, _ := json.Marshal(lines)
-	_, err = s.pool.Exec(ctx, `
+	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO tally_financial_snapshots (company_id, financial_year, period_key, snapshot_type, lines_jsonb, captured_at)
 		VALUES ($1,$2,$3,'trial_balance',$4,NOW())
 		ON CONFLICT (company_id, financial_year, period_key, snapshot_type)
 		DO UPDATE SET lines_jsonb = EXCLUDED.lines_jsonb, captured_at = NOW()
-	`, companyID, fy, "FY"+fy, rawJSON)
+	`, companyID, fy, "FY"+fy, rawJSON); err != nil {
+		return err
+	}
+
+	bsSummary := map[string]any{
+		"debtors_paise":             debtors,
+		"creditors_paise":           creditors,
+		"cash_and_bank_paise":       cashBank,
+		"current_assets_paise":      currentAssets,
+		"current_liabilities_paise": currentLiabilities,
+		"fixed_assets_paise":        fixedAssets,
+		"equity_and_reserves_paise": equity,
+		"revenue_paise":             revenue,
+		"expenses_paise":            expenses,
+		"net_profit_paise":          revenue - expenses,
+	}
+	bsJSON, _ := json.Marshal(bsSummary)
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO tally_financial_snapshots (company_id, financial_year, period_key, snapshot_type, lines_jsonb, captured_at)
+		VALUES ($1,$2,$3,'balance_sheet',$4,NOW())
+		ON CONFLICT (company_id, financial_year, period_key, snapshot_type)
+		DO UPDATE SET lines_jsonb = EXCLUDED.lines_jsonb, captured_at = NOW()
+	`, companyID, fy, "FY"+fy, bsJSON)
 	return err
+}
+
+// ImportBackupFile ingests an offline TallyPrime XML (<ENVELOPE>) or JSON export file without requiring a live :9000 port.
+func (s *Service) ImportBackupFile(ctx context.Context, actor *auth.Principal, companyID uuid.UUID, fy string, raw []byte) (SyncSummary, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return SyncSummary{}, errors.New("empty Tally backup file")
+	}
+
+	var companyName string
+	_ = s.pool.QueryRow(ctx, `SELECT legal_name FROM companies WHERE id = $1`, companyID).Scan(&companyName)
+
+	var triggeredBy any
+	if actor != nil {
+		triggeredBy = actor.UserID
+	}
+	var runID uuid.UUID
+	if err := s.pool.QueryRow(ctx, `
+		INSERT INTO tally_sync_runs (company_id, financial_year, sync_type, status, from_alter_id, triggered_by)
+		VALUES ($1,$2,'file_export','running',0,$3)
+		RETURNING id
+	`, companyID, fy, triggeredBy).Scan(&runID); err != nil {
+		return SyncSummary{}, err
+	}
+
+	var ledgers []ParsedLedger
+	var vouchers []ParsedVoucher
+	var err error
+
+	if strings.HasPrefix(trimmed, "<") {
+		ledgers, err = ParseLedgersXML(raw)
+		if err != nil {
+			s.markSyncFailed(ctx, runID, err.Error())
+			return SyncSummary{}, err
+		}
+		vouchers, err = ParseVouchersXML(raw)
+		if err != nil {
+			s.markSyncFailed(ctx, runID, err.Error())
+			return SyncSummary{}, err
+		}
+	} else if strings.HasPrefix(trimmed, "{") {
+		var payload struct {
+			Ledgers  []ParsedLedger  `json:"ledgers"`
+			Vouchers []ParsedVoucher `json:"vouchers"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			s.markSyncFailed(ctx, runID, err.Error())
+			return SyncSummary{}, fmt.Errorf("parse tally json backup: %w", err)
+		}
+		ledgers = payload.Ledgers
+		vouchers = payload.Vouchers
+	} else {
+		err = errors.New("unsupported Tally backup format: expected XML (<ENVELOPE>) or JSON object")
+		s.markSyncFailed(ctx, runID, err.Error())
+		return SyncSummary{}, err
+	}
+
+	if len(ledgers) > 0 {
+		if err := s.upsertLedgers(ctx, companyID, fy, companyName, ledgers); err != nil {
+			s.markSyncFailed(ctx, runID, err.Error())
+			return SyncSummary{}, err
+		}
+	}
+	maxAlterID, upserted, err := s.upsertVouchers(ctx, companyID, fy, 0, vouchers)
+	if err != nil {
+		s.markSyncFailed(ctx, runID, err.Error())
+		return SyncSummary{}, err
+	}
+	if err := s.refreshTrialBalanceSnapshot(ctx, companyID, fy); err != nil {
+		s.markSyncFailed(ctx, runID, err.Error())
+		return SyncSummary{}, err
+	}
+
+	_, _ = s.pool.Exec(ctx, `
+		UPDATE tally_sync_runs SET status = 'completed', to_alter_id = $1, vouchers_upserted = $2, finished_at = NOW()
+		WHERE id = $3
+	`, maxAlterID, upserted, runID)
+
+	if s.sse != nil {
+		s.sse.Publish(sse.Event{
+			Type:      "tally_sync.completed",
+			CompanyID: companyID.String(),
+			EntityID:  runID.String(),
+		})
+	}
+
+	return SyncSummary{
+		SyncRunID:        runID,
+		CompanyID:        companyID,
+		FinancialYear:    fy,
+		SyncType:         "file_export",
+		LedgersSynced:    len(ledgers),
+		VouchersUpserted: upserted,
+		FromAlterID:      0,
+		ToAlterID:        maxAlterID,
+		Status:           "completed",
+	}, nil
 }
 
 func (s *Service) markSyncFailed(ctx context.Context, runID uuid.UUID, errMsg string) {

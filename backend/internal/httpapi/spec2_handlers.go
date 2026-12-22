@@ -174,6 +174,93 @@ func registerSpec2Routes(priv chi.Router, api chi.Router, d ServerDeps) {
 		_, _ = w.Write(raw)
 	})
 
+	priv.Post("/forms/{preparedFormId}/compare-tally-export", func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(chi.URLParam(r, "preparedFormId"))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid Form ID", err.Error())
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 32<<20))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "read_error", "Failed to Read Tally Export", err.Error())
+			return
+		}
+		res, err := d.Forms.ComparePreparedGSTR1WithTallyExport(r.Context(), id, raw)
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "compare_failed", "Comparison Failed", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, res)
+	})
+
+	priv.Post("/companies/{companyId}/tally/import-backup", func(w http.ResponseWriter, r *http.Request) {
+		cid, err := uuid.Parse(chi.URLParam(r, "companyId"))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid Company ID", err.Error())
+			return
+		}
+		fy := r.URL.Query().Get("fy")
+		if fy == "" {
+			fy = "2026-27"
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "read_error", "Failed to Read Backup File", err.Error())
+			return
+		}
+		actor, _ := auth.PrincipalFromContext(r.Context())
+		summary, err := d.Tally.ImportBackupFile(r.Context(), &actor, cid, fy, raw)
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "import_backup_failed", "Tally Backup Import Failed", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusCreated, summary)
+	})
+
+	// Form Field Mappings (LLM Proposal + CA Approval)
+	priv.Get("/form-mappings", func(w http.ResponseWriter, r *http.Request) {
+		list, err := d.Forms.ListFieldMappings(r.Context(), r.URL.Query().Get("form_code"))
+		if err != nil {
+			WriteProblem(w, r, http.StatusInternalServerError, "list_mappings_failed", "Failed to List Mappings", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"mappings": list})
+	})
+
+	priv.Post("/form-mappings/propose", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			FormCode    string         `json:"form_code"`
+			SchemaNotes string         `json:"schema_notes"`
+			MappingSpec map[string]any `json:"mapping_spec,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_json", "Invalid Proposal Body", err.Error())
+			return
+		}
+		actor, _ := auth.PrincipalFromContext(r.Context())
+		m, err := d.Forms.ProposeFieldMapping(r.Context(), actor, d.LLM, body.FormCode, body.SchemaNotes, body.MappingSpec)
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "propose_failed", "Mapping Proposal Failed", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusCreated, m)
+	})
+
+	priv.With(auth.RequireRoles(auth.RoleCA)).Post("/form-mappings/{mappingId}/approve", func(w http.ResponseWriter, r *http.Request) {
+		mid, err := uuid.Parse(chi.URLParam(r, "mappingId"))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "invalid_id", "Invalid Mapping ID", err.Error())
+			return
+		}
+		actor, _ := auth.PrincipalFromContext(r.Context())
+		m, err := d.Forms.ApproveFieldMapping(r.Context(), actor, mid, middleware.GetReqID(r.Context()))
+		if err != nil {
+			WriteProblem(w, r, http.StatusBadRequest, "approve_failed", "Failed to Approve Mapping", err.Error())
+			return
+		}
+		WriteJSON(w, http.StatusOK, m)
+	})
+
 	priv.Post("/forms/{preparedFormId}/mark-filed", func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(chi.URLParam(r, "preparedFormId"))
 		if err != nil {

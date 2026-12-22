@@ -189,7 +189,7 @@ func (s *Service) ApproveAndExecutePush(ctx context.Context, actor auth.Principa
 	xmlHash := sha256.Sum256([]byte(pr.TallyXMLPayload))
 	xmlHashHex := hex.EncodeToString(xmlHash[:])
 
-	httpStatus, respBytes, sendErr := s.transport.SendXML(ctx, conn.TallyHostURL, []byte(pr.TallyXMLPayload))
+	httpStatus, respBytes, sendErr := s.transport.SendXML(ctx, resolveTargetURL(conn, "push_voucher"), []byte(pr.TallyXMLPayload))
 	parsedResp, parseErr := ParsePushResponseXML(respBytes)
 
 	errMsg := ""

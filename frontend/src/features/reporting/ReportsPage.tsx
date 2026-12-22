@@ -1,14 +1,132 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { BarChart3, Download, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
+import {
+  flexRender,
+  getCoreRowModel,
+  getFilteredRowModel,
+  getPaginationRowModel,
+  getSortedRowModel,
+  useReactTable,
+  type ColumnDef,
+  type SortingState,
+} from '@tanstack/react-table';
+import { ArrowUpDown, BarChart3, Download, FileSpreadsheet, FileText, RefreshCw } from 'lucide-react';
 import { onboardingApi } from '@/api/onboarding';
-import { REPORT_CATALOG, reportingApi } from '@/api/reporting';
+import { REPORT_CATALOG, reportingApi, type ReportColumn } from '@/api/reporting';
 import { useAuth } from '@/features/auth/AuthContext';
 import { formatINR } from '@/lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 import { EChartBox } from './EChartBox';
+
+function ReportDataTable({
+  columns,
+  rows,
+}: {
+  columns: ReportColumn[];
+  rows: Record<string, unknown>[];
+}) {
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const [globalFilter, setGlobalFilter] = useState('');
+
+  const columnDefs = useMemo<ColumnDef<Record<string, unknown>>[]>(
+    () =>
+      columns.map((c) => ({
+        id: c.key,
+        accessorFn: (row) => row[c.key] ?? '',
+        header: () => c.label,
+        meta: { type: c.type },
+        cell: (info) => {
+          const v = info.getValue();
+          if (c.type === 'money_paise') return formatINR(Number(v ?? 0));
+          if (v === null || v === undefined || v === '') return '—';
+          return String(v);
+        },
+      })),
+    [columns],
+  );
+
+  const table = useReactTable({
+    data: rows,
+    columns: columnDefs,
+    state: { sorting, globalFilter },
+    onSortingChange: setSorting,
+    onGlobalFilterChange: setGlobalFilter,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getFilteredRowModel: getFilteredRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+    initialState: { pagination: { pageSize: 20 } },
+  });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Input
+          className="max-w-xs h-8 text-xs"
+          placeholder="Search rows..."
+          value={globalFilter}
+          onChange={(e) => setGlobalFilter(e.target.value)}
+        />
+        <div className="flex items-center gap-2 text-xs text-slate-600">
+          <span>
+            Page {table.getState().pagination.pageIndex + 1} of {Math.max(1, table.getPageCount())} ({table.getFilteredRowModel().rows.length} rows)
+          </span>
+          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => table.previousPage()} disabled={!table.getCanPreviousPage()}>
+            Prev
+          </Button>
+          <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => table.nextPage()} disabled={!table.getCanNextPage()}>
+            Next
+          </Button>
+        </div>
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm text-left tabular-nums">
+          <thead>
+            {table.getHeaderGroups().map((hg) => (
+              <tr key={hg.id} className="border-b border-slate-200 text-xs uppercase text-slate-500">
+                {hg.headers.map((header) => {
+                  const colType = (header.column.columnDef.meta as { type?: string } | undefined)?.type;
+                  const numeric = colType === 'money_paise' || colType === 'number';
+                  return (
+                    <th
+                      key={header.id}
+                      onClick={header.column.getToggleSortingHandler()}
+                      className={`py-2 px-3 cursor-pointer select-none hover:text-slate-900 ${numeric ? 'text-right' : ''}`}
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        {flexRender(header.column.columnDef.header, header.getContext())}
+                        <ArrowUpDown className="h-3 w-3 opacity-50" />
+                      </span>
+                    </th>
+                  );
+                })}
+              </tr>
+            ))}
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {table.getRowModel().rows.map((row) => (
+              <tr key={row.id} className="hover:bg-slate-50">
+                {row.getVisibleCells().map((cell) => {
+                  const colType = (cell.column.columnDef.meta as { type?: string } | undefined)?.type;
+                  const numeric = colType === 'money_paise' || colType === 'number';
+                  return (
+                    <td key={cell.id} className={`py-2.5 px-3 ${numeric ? 'text-right font-medium' : ''}`}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
 
 export function ReportsPage() {
   const { financialYear } = useAuth();
@@ -48,7 +166,7 @@ export function ReportsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Reporting Dashboards</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Spec 4 — Interactive Apache ECharts dashboards &amp; Excel/PDF exports powered exclusively by Spec 1–3 views.
+            Spec 4 — Interactive Apache ECharts dashboards, Balance Sheet ratios, &amp; Excel/PDF exports powered exclusively by Spec 1–3 views.
           </p>
         </div>
 
@@ -139,6 +257,44 @@ export function ReportsPage() {
             ))}
           </div>
 
+          {/* Balance Sheet & Working Capital Ratios (Monthly MIS) */}
+          {ds.balance_sheet && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base">Balance Sheet Summary &amp; Financial Ratios (from Tally Snapshots)</CardTitle>
+                <CardDescription>Computed deterministically from Tally Trial Balance / Balance Sheet closing balances.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-sm tabular-nums">
+                  <div className="rounded-lg border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">Current Ratio</div>
+                    <div className="text-lg font-bold text-indigo-700 mt-0.5">{ds.balance_sheet.current_ratio}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">Debtor Days</div>
+                    <div className="text-lg font-bold text-slate-900 mt-0.5">{ds.balance_sheet.debtor_days}d</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">Creditor Days</div>
+                    <div className="text-lg font-bold text-slate-900 mt-0.5">{ds.balance_sheet.creditor_days}d</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">Trade Debtors</div>
+                    <div className="text-sm font-semibold text-slate-900 mt-1">{formatINR(ds.balance_sheet.debtors_paise)}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">Trade Creditors</div>
+                    <div className="text-sm font-semibold text-slate-900 mt-1">{formatINR(ds.balance_sheet.creditors_paise)}</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 p-3">
+                    <div className="text-xs text-slate-500">Cash &amp; Bank</div>
+                    <div className="text-sm font-semibold text-emerald-700 mt-1">{formatINR(ds.balance_sheet.cash_and_bank_paise)}</div>
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Interactive Apache ECharts Card */}
           <Card>
             <CardHeader>
@@ -157,12 +313,12 @@ export function ReportsPage() {
             </CardContent>
           </Card>
 
-          {/* Tabular Drilldown */}
+          {/* Interactive TanStack Table Drilldown */}
           <Card>
             <CardHeader className="flex flex-row items-center justify-between">
               <div>
                 <CardTitle>Detailed Records ({ds.rows.length})</CardTitle>
-                <CardDescription>Exact figures matching Excel and PDF exports.</CardDescription>
+                <CardDescription>Click any column header to sort; exact figures match Excel and PDF exports.</CardDescription>
               </div>
               <Badge variant="outline" className="gap-1">
                 <Download className="h-3 w-3" /> FY {ds.financial_year}
@@ -172,42 +328,7 @@ export function ReportsPage() {
               {ds.rows.length === 0 ? (
                 <p className="text-sm text-slate-500 py-6 text-center">No rows match the selected filters.</p>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm text-left tabular-nums">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-xs uppercase text-slate-500">
-                        {ds.columns.map((c) => (
-                          <th key={c.key} className={`py-2 px-3 ${c.type === 'money_paise' || c.type === 'number' ? 'text-right' : ''}`}>
-                            {c.label}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {ds.rows.map((row, idx) => (
-                        <tr key={idx} className="hover:bg-slate-50">
-                          {ds.columns.map((c) => {
-                            const v = row[c.key];
-                            const formatted =
-                              c.type === 'money_paise'
-                                ? formatINR(Number(v ?? 0))
-                                : v === null || v === undefined || v === ''
-                                  ? '—'
-                                  : String(v);
-                            return (
-                              <td
-                                key={c.key}
-                                className={`py-2.5 px-3 ${c.type === 'money_paise' || c.type === 'number' ? 'text-right font-medium' : ''}`}
-                              >
-                                {formatted}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <ReportDataTable key={`${ds.report_key}-${ds.financial_year}`} columns={ds.columns} rows={ds.rows} />
               )}
             </CardContent>
           </Card>

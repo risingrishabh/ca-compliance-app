@@ -82,7 +82,7 @@ func (r *Repository) LoadRuleCatalog(ctx context.Context, fy string) (RuleCatalo
 	fRows.Close()
 
 	rRows, err := r.pool.Query(ctx, `
-		SELECT id, rule_code, form_code, version, expr_condition, COALESCE(supersedes_form, ''), reason_template, is_active
+		SELECT id, rule_code, form_code, version, expr_condition, COALESCE(supersedes_form, ''), reason_template, is_active, ca_verified_by, ca_verified_at
 		FROM applicability_rules
 		WHERE is_active = TRUE
 		ORDER BY rule_code
@@ -92,7 +92,7 @@ func (r *Repository) LoadRuleCatalog(ctx context.Context, fy string) (RuleCatalo
 	}
 	for rRows.Next() {
 		var rule ApplicabilityRule
-		if err := rRows.Scan(&rule.ID, &rule.RuleCode, &rule.FormCode, &rule.Version, &rule.ExprCondition, &rule.SupersedesForm, &rule.ReasonTemplate, &rule.IsActive); err != nil {
+		if err := rRows.Scan(&rule.ID, &rule.RuleCode, &rule.FormCode, &rule.Version, &rule.ExprCondition, &rule.SupersedesForm, &rule.ReasonTemplate, &rule.IsActive, &rule.CAVerifiedBy, &rule.CAVerifiedAt); err != nil {
 			rRows.Close()
 			return cat, err
 		}
@@ -178,6 +178,89 @@ func (r *Repository) CreateCompany(ctx context.Context, c CompanyProfile) (Compa
 		return c, err
 	}
 	return c, nil
+}
+
+func (r *Repository) UpdateCompany(ctx context.Context, c CompanyProfile) (CompanyProfile, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return c, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	addrJSON, err := json.Marshal(c.RegisteredAddress)
+	if err != nil {
+		return c, err
+	}
+	if c.TradeName == "" {
+		c.TradeName = c.LegalName
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE companies
+		SET legal_name = $1, trade_name = $2, entity_type = $3, cin = NULLIF($4,''),
+		    date_of_incorporation = $5, pan = $6, tan = NULLIF($7,''),
+		    registered_address = $8, registered_state_code = $9, email = $10, phone = $11,
+		    udyam_number = NULLIF($12,''), iec_code = NULLIF($13,''), dpiit_number = NULLIF($14,''),
+		    accounting_software = $15, books_maintained_upto = $16,
+		    assigned_trainee_id = $17, assigned_manager_id = $18, assigned_ca_id = $19,
+		    updated_at = NOW()
+		WHERE id = $20
+	`,
+		c.LegalName, c.TradeName, c.EntityType, c.CIN, c.DateOfIncorporation,
+		c.PAN, c.TAN, addrJSON, c.RegisteredStateCode, c.Email, c.Phone,
+		c.UdyamNumber, c.IECCode, c.DPIITNumber, c.AccountingSoftware, c.BooksMaintainedUpto,
+		c.AssignedTraineeID, c.AssignedManagerID, c.AssignedCAID, c.ID,
+	); err != nil {
+		return c, fmt.Errorf("update company: %w", err)
+	}
+
+	// Replace child tables cleanly when updated arrays are supplied
+	if _, err := tx.Exec(ctx, `DELETE FROM company_gstins WHERE company_id = $1`, c.ID); err != nil {
+		return c, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM company_labour_registrations WHERE company_id = $1`, c.ID); err != nil {
+		return c, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM company_directors WHERE company_id = $1`, c.ID); err != nil {
+		return c, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM company_auditors WHERE company_id = $1`, c.ID); err != nil {
+		return c, err
+	}
+	if err := r.replaceChildren(ctx, tx, c); err != nil {
+		return c, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return c, err
+	}
+	return r.GetCompany(ctx, c.ID)
+}
+
+func (r *Repository) VerifyApplicabilityRule(ctx context.Context, ruleID, caUserID uuid.UUID) (ApplicabilityRule, error) {
+	var rule ApplicabilityRule
+	err := r.pool.QueryRow(ctx, `
+		UPDATE applicability_rules
+		SET ca_verified_by = $1, ca_verified_at = NOW(), updated_at = NOW()
+		WHERE id = $2
+		RETURNING id, rule_code, form_code, version, expr_condition, COALESCE(supersedes_form, ''), reason_template, is_active, ca_verified_by, ca_verified_at
+	`, caUserID, ruleID).Scan(
+		&rule.ID, &rule.RuleCode, &rule.FormCode, &rule.Version, &rule.ExprCondition,
+		&rule.SupersedesForm, &rule.ReasonTemplate, &rule.IsActive, &rule.CAVerifiedBy, &rule.CAVerifiedAt,
+	)
+	return rule, err
+}
+
+func (r *Repository) UpsertStatutoryThreshold(ctx context.Context, fy, key string, val int64, unit, ref string, caUserID uuid.UUID) error {
+	if unit == "" {
+		unit = "paise"
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO statutory_thresholds (effective_fy, threshold_key, value_int64, unit, statutory_ref, ca_verified_by, ca_verified_at)
+		VALUES ($1, $2, $3, $4, NULLIF($5,''), $6, NOW())
+		ON CONFLICT (effective_fy, threshold_key)
+		DO UPDATE SET value_int64 = EXCLUDED.value_int64, unit = EXCLUDED.unit, statutory_ref = COALESCE(EXCLUDED.statutory_ref, statutory_thresholds.statutory_ref), ca_verified_by = EXCLUDED.ca_verified_by, ca_verified_at = NOW()
+	`, fy, key, val, unit, ref, caUserID)
+	return err
 }
 
 func (r *Repository) replaceChildren(ctx context.Context, tx pgx.Tx, c CompanyProfile) error {

@@ -22,6 +22,7 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/httpapi"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/jobs"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/notify"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/reconcile"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/reporting"
@@ -85,7 +86,17 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 	}
 	auditLogger := audit.NewLogger(queries)
 
-	fileStore, err := storage.NewLocalEncryptedStore(cfg.StorageLocalDir, cfg.StorageEncKey)
+	var fileStore storage.FileStore
+	if cfg.StorageDriver == "gcs" {
+		fileStore, err = storage.NewGCSEncryptedStore(storage.GCSConfig{
+			Bucket:   cfg.StorageGCSBucket,
+			Prefix:   cfg.StorageGCSPrefix,
+			Endpoint: cfg.StorageGCSEndpoint,
+			EncKey:   cfg.StorageEncKey,
+		})
+	} else {
+		fileStore, err = storage.NewLocalEncryptedStore(cfg.StorageLocalDir, cfg.StorageEncKey)
+	}
 	if err != nil {
 		return err
 	}
@@ -112,7 +123,28 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 		return err
 	})
 
-	riverClient, err := jobs.NewClient(pool, logger)
+	notifier := &notify.MultiNotifier{
+		Channels: []notify.Notifier{
+			&notify.SSENotifier{Broker: broker},
+			&notify.SMTPNotifier{
+				Cfg: notify.SMTPConfig{
+					Host: cfg.SMTPHost,
+					Port: cfg.SMTPPort,
+					User: cfg.SMTPUser,
+					Pass: cfg.SMTPPass,
+					From: cfg.SMTPFrom,
+				},
+				Logger: logger,
+			},
+		},
+	}
+
+	riverClient, err := jobs.NewClient(jobs.ClientDeps{
+		Pool:       pool,
+		Onboarding: onboardingSvc,
+		Notifier:   notifier,
+		Logger:     logger,
+	})
 	if err != nil {
 		return err
 	}

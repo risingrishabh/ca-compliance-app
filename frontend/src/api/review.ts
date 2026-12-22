@@ -106,6 +106,41 @@ async function reqJSON<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+export interface ClientQueryItem {
+  id: string;
+  company_id: string;
+  company_name: string;
+  review_item_id?: string;
+  finding_id?: string;
+  question_text: string;
+  client_response?: string;
+  status: 'open' | 'answered' | 'closed';
+  asked_by_name: string;
+  asked_at: string;
+  answered_at?: string;
+}
+
+export interface EditPreviewCell {
+  field_key: string;
+  label: string;
+  old_value_paise: number;
+  new_value_paise: number;
+}
+
+export interface EditImpactPreview {
+  prepared_form_id: string;
+  form_code: string;
+  self_changes: EditPreviewCell[];
+  downstream_impact: {
+    prepared_form_id: string;
+    form_code: string;
+    period_key: string;
+    current_status: string;
+    will_revert_to_under_review: boolean;
+    recalculated_cells: EditPreviewCell[];
+  }[];
+}
+
 export const reviewApi = {
   getOverview: (fy: string) =>
     reqJSON<{ clients: ClientRiskSummary[]; financial_year: string }>(`/api/v1/review/overview?fy=${encodeURIComponent(fy)}`),
@@ -123,6 +158,11 @@ export const reviewApi = {
     reqJSON<PreparedForm>(`/api/v1/forms/${preparedFormId}/mark-filed`, {
       method: 'POST',
       body: JSON.stringify({ filed_date: filedDate, acknowledgement_number: ackNumber }),
+    }),
+  previewEdit: (itemId: string, edited_fields: { field_key: string; value_paise: number }[]) =>
+    reqJSON<EditImpactPreview>(`/api/v1/review/items/${itemId}/preview-edit`, {
+      method: 'POST',
+      body: JSON.stringify({ edited_fields }),
     }),
   executeAction: (
     itemId: string,
@@ -142,6 +182,16 @@ export const reviewApi = {
     }>(`/api/v1/review/items/${itemId}/action`, {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  listClientQueries: (companyId?: string, status = 'all') => {
+    const params = new URLSearchParams({ status });
+    if (companyId) params.set('company_id', companyId);
+    return reqJSON<{ queries: ClientQueryItem[] }>(`/api/v1/client-queries?${params.toString()}`);
+  },
+  respondClientQuery: (queryId: string, client_response: string, close = false) =>
+    reqJSON<ClientQueryItem>(`/api/v1/client-queries/${queryId}/respond`, {
+      method: 'POST',
+      body: JSON.stringify({ client_response, close }),
     }),
   listAuditLogs: () => reqJSON<{ items: AuditLogRow[] }>('/api/v1/audit-logs?limit=100'),
 };

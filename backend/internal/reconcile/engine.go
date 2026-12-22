@@ -136,6 +136,13 @@ func (s *Service) Run(ctx context.Context, companyID uuid.UUID, fy, triggerSourc
 	}
 	detected = append(detected, tdsFindings...)
 
+	// 4b. Match Pair 4: Tally Trial Balance / Balance Sheet vs Uploaded Annual Returns (Form 26/3CD, Form 66/29B, ITR-6)
+	annualFindings, err := s.reconcileTBVsAnnual(ctx, companyID, fy, tolerancePaise)
+	if err != nil {
+		return RunSummary{}, err
+	}
+	detected = append(detected, annualFindings...)
+
 	// 5. Backward Provenance Check: verify prepared form fields still match current Tally vouchers
 	backFindings, err := s.runBackwardProvenanceCheck(ctx, companyID, fy, tolerancePaise)
 	if err != nil {
@@ -536,6 +543,117 @@ func (s *Service) reconcileTDSVsForm168(ctx context.Context, companyID uuid.UUID
 	return findings, nil
 }
 
+func (s *Service) reconcileTBVsAnnual(ctx context.Context, companyID uuid.UUID, fy string, tolerance int64) ([]Finding, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT source_type, period_key, taxable_value_paise, tax_amount_paise, COALESCE(source_page_number, 1), COALESCE(payload_jsonb, '{}'::jsonb)
+		FROM external_filing_records
+		WHERE company_id = $1 AND financial_year = $2 AND source_type IN ('form_26_3cd', 'form_66_29b', 'itr_6')
+	`, companyID, fy)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type annRec struct {
+		sourceType string
+		periodKey  string
+		turnover   int64
+		taxPayable int64
+		page       int
+		netProfit  int64
+	}
+	var recs []annRec
+	for rows.Next() {
+		var r annRec
+		var payloadRaw []byte
+		if err := rows.Scan(&r.sourceType, &r.periodKey, &r.turnover, &r.taxPayable, &r.page, &payloadRaw); err != nil {
+			return nil, err
+		}
+		var p map[string]any
+		if json.Unmarshal(payloadRaw, &p) == nil {
+			if np, ok := p["net_profit_paise"].(float64); ok {
+				r.netProfit = int64(np)
+			}
+		}
+		recs = append(recs, r)
+	}
+	if len(recs) == 0 {
+		return nil, nil
+	}
+
+	// Read Tally Balance Sheet / TB snapshot revenue & net profit
+	var bsRaw []byte
+	var tbTurnover, tbNetProfit int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT lines_jsonb FROM tally_financial_snapshots
+		WHERE company_id = $1 AND financial_year = $2 AND snapshot_type = 'balance_sheet'
+		ORDER BY captured_at DESC LIMIT 1
+	`, companyID, fy).Scan(&bsRaw); err == nil {
+		var bs map[string]any
+		if json.Unmarshal(bsRaw, &bs) == nil {
+			if rev, ok := bs["revenue_paise"].(float64); ok {
+				tbTurnover = int64(rev)
+			}
+			if np, ok := bs["net_profit_paise"].(float64); ok {
+				tbNetProfit = int64(np)
+			}
+		}
+	}
+
+	var findings []Finding
+	for _, r := range recs {
+		if r.turnover > 0 {
+			diff := tbTurnover - r.turnover
+			absDiff := diff
+			if absDiff < 0 {
+				absDiff = -absDiff
+			}
+			if absDiff > tolerance {
+				findings = append(findings, Finding{
+					CompanyID:        companyID,
+					FinancialYear:    fy,
+					PeriodKey:        r.periodKey,
+					FingerprintHash:  fingerprint("tb_vs_annual_turnover", r.sourceType, r.periodKey),
+					MatchPair:        "tb_vs_annual",
+					Severity:         "high",
+					LeftSourceLabel:  "Tally Trial Balance Turnover (" + fy + ")",
+					LeftValuePaise:   tbTurnover,
+					RightSourceLabel: fmt.Sprintf("%s Turnover (p.%d)", strings.ToUpper(r.sourceType), r.page),
+					RightValuePaise:  r.turnover,
+					DifferencePaise:  diff,
+					SummaryText:      fmt.Sprintf("Tally Trial Balance turnover differs from %s (page %d) by %s", strings.ToUpper(r.sourceType), r.page, formatINRNeutral(diff)),
+					SourceVoucherIDs: []uuid.UUID{},
+				})
+			}
+		}
+		if r.netProfit != 0 {
+			diff := tbNetProfit - r.netProfit
+			absDiff := diff
+			if absDiff < 0 {
+				absDiff = -absDiff
+			}
+			if absDiff > tolerance {
+				findings = append(findings, Finding{
+					CompanyID:        companyID,
+					FinancialYear:    fy,
+					PeriodKey:        r.periodKey,
+					FingerprintHash:  fingerprint("tb_vs_annual_profit", r.sourceType, r.periodKey),
+					MatchPair:        "tb_vs_annual",
+					Severity:         "medium",
+					LeftSourceLabel:  "Tally Trial Balance Net Profit (" + fy + ")",
+					LeftValuePaise:   tbNetProfit,
+					RightSourceLabel: fmt.Sprintf("%s Net/Book Profit (p.%d)", strings.ToUpper(r.sourceType), r.page),
+					RightValuePaise:  r.netProfit,
+					DifferencePaise:  diff,
+					SummaryText:      fmt.Sprintf("Tally Trial Balance net profit differs from %s (page %d) by %s", strings.ToUpper(r.sourceType), r.page, formatINRNeutral(diff)),
+					SourceVoucherIDs: []uuid.UUID{},
+				})
+			}
+		}
+	}
+	return findings, nil
+}
+
 // runBackwardProvenanceCheck traces prepared form totals back to source_voucher_ids and flags drift.
 func (s *Service) runBackwardProvenanceCheck(ctx context.Context, companyID uuid.UUID, fy string, tolerance int64) ([]Finding, error) {
 	rows, err := s.pool.Query(ctx, `
@@ -836,6 +954,8 @@ func upstreamFormForMatchPair(pair string) string {
 		return "GSTR_3B"
 	case "books_vs_form168":
 		return "TDS_RES_Q"
+	case "tb_vs_annual":
+		return "TAX_AUDIT"
 	default:
 		return ""
 	}

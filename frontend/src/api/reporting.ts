@@ -23,6 +23,19 @@ export interface ReportChartSpec {
   }[];
 }
 
+export interface BalanceSheetSummary {
+  debtors_paise: number;
+  creditors_paise: number;
+  cash_and_bank_paise: number;
+  current_assets_paise: number;
+  current_liabilities_paise: number;
+  fixed_assets_paise: number;
+  equity_and_reserves_paise: number;
+  current_ratio: string;
+  debtor_days: number;
+  creditor_days: number;
+}
+
 export interface ReportDataset {
   report_key: string;
   title: string;
@@ -30,6 +43,7 @@ export interface ReportDataset {
   financial_year: string;
   data_as_of: string;
   kpis: ReportKPI[];
+  balance_sheet?: BalanceSheetSummary;
   chart: ReportChartSpec;
   columns: ReportColumn[];
   rows: Record<string, unknown>[];

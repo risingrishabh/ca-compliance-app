@@ -108,6 +108,145 @@ func (s *Service) GetCompany(ctx context.Context, id uuid.UUID) (CompanyProfile,
 	return s.repo.GetCompany(ctx, id)
 }
 
+func (s *Service) UpdateCompany(ctx context.Context, actor auth.Principal, id uuid.UUID, req CompanyProfile, requestID string) (CompanyProfile, error) {
+	existing, err := s.repo.GetCompany(ctx, id)
+	if err != nil {
+		return CompanyProfile{}, err
+	}
+	req.ID = id
+	if strings.TrimSpace(req.LegalName) == "" {
+		req.LegalName = existing.LegalName
+	}
+	if strings.TrimSpace(req.TradeName) == "" {
+		req.TradeName = existing.TradeName
+	}
+	if strings.TrimSpace(req.EntityType) == "" {
+		req.EntityType = existing.EntityType
+	}
+	if strings.TrimSpace(req.DateOfIncorporation) == "" {
+		req.DateOfIncorporation = existing.DateOfIncorporation
+	}
+	if strings.TrimSpace(req.PAN) == "" {
+		req.PAN = existing.PAN
+	} else {
+		req.PAN = strings.ToUpper(strings.TrimSpace(req.PAN))
+		if !rePAN.MatchString(req.PAN) {
+			return CompanyProfile{}, fmt.Errorf("invalid PAN format %q", req.PAN)
+		}
+	}
+	if strings.TrimSpace(req.TAN) != "" {
+		req.TAN = strings.ToUpper(strings.TrimSpace(req.TAN))
+		if !reTAN.MatchString(req.TAN) {
+			return CompanyProfile{}, fmt.Errorf("invalid TAN format %q", req.TAN)
+		}
+	} else if req.TAN == "" {
+		req.TAN = existing.TAN
+	}
+	if req.RegisteredAddress == nil {
+		req.RegisteredAddress = existing.RegisteredAddress
+	}
+	if strings.TrimSpace(req.RegisteredStateCode) == "" {
+		req.RegisteredStateCode = existing.RegisteredStateCode
+	}
+	if strings.TrimSpace(req.Email) == "" {
+		req.Email = existing.Email
+	}
+	if strings.TrimSpace(req.Phone) == "" {
+		req.Phone = existing.Phone
+	}
+	if strings.TrimSpace(req.AccountingSoftware) == "" {
+		req.AccountingSoftware = existing.AccountingSoftware
+	}
+	if strings.TrimSpace(req.BooksMaintainedUpto) == "" {
+		req.BooksMaintainedUpto = existing.BooksMaintainedUpto
+	}
+	if req.AssignedTraineeID == uuid.Nil {
+		req.AssignedTraineeID = existing.AssignedTraineeID
+	}
+	if req.AssignedManagerID == uuid.Nil {
+		req.AssignedManagerID = existing.AssignedManagerID
+	}
+	if req.AssignedCAID == uuid.Nil {
+		req.AssignedCAID = existing.AssignedCAID
+	}
+	if req.GSTINs == nil {
+		req.GSTINs = existing.GSTINs
+	} else {
+		for i := range req.GSTINs {
+			req.GSTINs[i].GSTIN = strings.ToUpper(strings.TrimSpace(req.GSTINs[i].GSTIN))
+			if !reGSTIN.MatchString(req.GSTINs[i].GSTIN) {
+				return CompanyProfile{}, fmt.Errorf("invalid GSTIN format %q", req.GSTINs[i].GSTIN)
+			}
+			if req.GSTINs[i].StateCode == "" {
+				req.GSTINs[i].StateCode = req.GSTINs[i].GSTIN[:2]
+			}
+		}
+	}
+	if req.LabourRegistrations == nil {
+		req.LabourRegistrations = existing.LabourRegistrations
+	}
+	if req.Directors == nil {
+		req.Directors = existing.Directors
+	}
+	if req.Auditors == nil {
+		req.Auditors = existing.Auditors
+	}
+
+	updated, err := s.repo.UpdateCompany(ctx, req)
+	if err != nil {
+		return CompanyProfile{}, err
+	}
+	_, _ = s.audit.Append(ctx, audit.Entry{
+		ActorUserID: auth.UUIDPtr(actor.UserID),
+		ActorRole:   string(actor.Role),
+		CompanyID:   auth.UUIDPtr(id),
+		EntityType:  "company",
+		EntityID:    auth.UUIDPtr(id),
+		Action:      "company.updated",
+		NewValues:   map[string]any{"legal_name": updated.LegalName, "gstin_count": len(updated.GSTINs), "director_count": len(updated.Directors)},
+		RequestID:   requestID,
+	})
+	return updated, nil
+}
+
+func (s *Service) VerifyApplicabilityRule(ctx context.Context, actor auth.Principal, ruleID uuid.UUID, requestID string) (ApplicabilityRule, error) {
+	if !actor.Role.CanApproveForm() {
+		return ApplicabilityRule{}, errors.New("forbidden: only CA role may verify applicability rules")
+	}
+	rule, err := s.repo.VerifyApplicabilityRule(ctx, ruleID, actor.UserID)
+	if err != nil {
+		return ApplicabilityRule{}, err
+	}
+	_, _ = s.audit.Append(ctx, audit.Entry{
+		ActorUserID: auth.UUIDPtr(actor.UserID),
+		ActorRole:   string(actor.Role),
+		EntityType:  "applicability_rule",
+		EntityID:    auth.UUIDPtr(rule.ID),
+		Action:      "rules.verified",
+		NewValues:   map[string]any{"rule_code": rule.RuleCode, "form_code": rule.FormCode},
+		RequestID:   requestID,
+	})
+	return rule, nil
+}
+
+func (s *Service) UpsertStatutoryThreshold(ctx context.Context, actor auth.Principal, fy, key string, value int64, unit, ref, requestID string) error {
+	if strings.TrimSpace(fy) == "" || strings.TrimSpace(key) == "" {
+		return errors.New("financial_year and threshold_key are required")
+	}
+	if err := s.repo.UpsertStatutoryThreshold(ctx, fy, key, value, unit, ref, actor.UserID); err != nil {
+		return err
+	}
+	_, _ = s.audit.Append(ctx, audit.Entry{
+		ActorUserID: auth.UUIDPtr(actor.UserID),
+		ActorRole:   string(actor.Role),
+		EntityType:  "statutory_threshold",
+		Action:      "rules.threshold_updated",
+		NewValues:   map[string]any{"effective_fy": fy, "threshold_key": key, "value_int64": value, "statutory_ref": ref},
+		RequestID:   requestID,
+	})
+	return nil
+}
+
 func (s *Service) ListCompanies(ctx context.Context, fy string, actor auth.Principal) ([]CompanyListItem, error) {
 	var traineeFilter *uuid.UUID
 	if actor.Role == auth.RoleTrainee {
