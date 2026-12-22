@@ -21,6 +21,7 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/reconcile"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/reporting"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/review"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/tally"
@@ -39,6 +40,7 @@ type ServerDeps struct {
 	Forms      *forms.Service
 	Reconcile  *reconcile.Service
 	Review     *review.Service
+	Reporting  *reporting.Service
 	Logger     *slog.Logger
 }
 
@@ -101,6 +103,9 @@ func NewRouter(d ServerDeps) http.Handler {
 
 			// Spec 3: CA Review Dashboard, Risk Flags, Dependency Graph & Actions
 			registerSpec3Routes(priv, d)
+
+			// Spec 4: Reporting Dashboards, Materialized Views & Excel/PDF Exports
+			registerSpec4Routes(priv, d)
 
 			// Foundation CA-only guard endpoint (used by RBAC integration tests & Spec 3 approvals)
 			priv.With(auth.RequireRoles(auth.RoleCA)).Post("/ca/verify-approval-authority", func(w http.ResponseWriter, r *http.Request) {

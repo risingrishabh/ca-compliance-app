@@ -49,6 +49,10 @@ func (w *RefreshReportingViewsWorker) Work(ctx context.Context, _ *river.Job[Ref
 	views := []string{
 		"mv_report_tax_due_vs_paid",
 		"mv_report_reconciliation_summary",
+		"mv_report_gst_itc",
+		"mv_report_tds_credit",
+		"mv_report_client_risk_trend",
+		"mv_report_monthly_mis",
 	}
 	for _, view := range views {
 		if _, err := w.Pool.Exec(ctx, "REFRESH MATERIALIZED VIEW CONCURRENTLY "+view); err != nil {

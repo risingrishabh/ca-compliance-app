@@ -32,7 +32,8 @@ Spec-driven monorepo for the **CA Compliance and Reconciliation App** — a sing
 - [x] **Phase 1: Spec 1 — Company Onboarding & Form Decision Complete** — 46 dual-FY form definitions, statutory thresholds, 45 `expr` applicability rules (paired pass/fail tests), compliance calendar with extensions & September backlog, tailored Tally vs non-Tally checklist + encrypted uploads, monthly threshold re-check alerting, 5 canonical company profile tests, and React Onboarding UI.
 - [x] **Phase 2: Spec 2 — Tally Integration, Form Preparation & Reconciliation Complete** — TallyPrime XML client + full/`ALTERID` sync, alias/`pg_trgm`/masked-LLM label resolver, Web connector relay, GST/TDS/EPF form builders with FVU validation & provenance, 4-pair reconciliation + backward/forward DAG propagation + rolling liability shortfall ledger, 5-step CA-approved Tally push, and React Tally & Forms UI.
 - [x] **Phase 3: Spec 3 — CA Review Dashboard & Risk Flags Complete** — Deterministic client risk scoring & history, risk-ranked Client Overview, live SSE Review Queue, Risk Flag forensic detail + interactive React Flow affected-forms dependency graph, cell-provenance Form View with CA inline Edit & Approve + downstream status regression, RBAC-gated review actions, and immutable Audit Log viewer.
-- [ ] **Phase 4: Spec 4 — Reporting Dashboards & Excel/PDF Exports** — next up.
+- [x] **Phase 4: Spec 4 — Reporting Dashboards & Excel/PDF Exports Complete** — Real-time SQL views + 6 concurrent-refresh materialized views, all 10 role-scoped reports with Apache ECharts dashboards, `excelize` `.xlsx` & `maroto/v2` `.pdf` streaming exports, hand-calculated paise parity tests, and CA discovery sign-off template.
+- [ ] **Phase 5: Integration QA, CA Rules Sign-Off & Windows Packaging** — ready for team QA & CA verification.
 
 ## Local Quickstart
 

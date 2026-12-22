@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from '@/features/auth/AuthContext';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { AppShell } from '@/components/layout/AppShell';
-import { WorkspaceHome } from '@/features/foundation/WorkspaceHome';
 import { CompaniesPage } from '@/features/onboarding/CompaniesPage';
 import { OnboardingWizard } from '@/features/onboarding/OnboardingWizard';
 import { CompanyDetailPage } from '@/features/onboarding/CompanyDetailPage';
@@ -12,6 +11,7 @@ import { ClientOverviewPage } from '@/features/review/ClientOverviewPage';
 import { ReviewQueuePage } from '@/features/review/ReviewQueuePage';
 import { FormDetailPage } from '@/features/review/FormDetailPage';
 import { AuditLogPage } from '@/features/admin/AuditLogPage';
+import { ReportsPage } from '@/features/reporting/ReportsPage';
 
 const queryClient = new QueryClient();
 
@@ -40,7 +40,7 @@ function AppRoutes() {
         <Route path="/companies/new" element={<OnboardingWizard />} />
         <Route path="/companies/:companyId" element={<CompanyDetailPage />} />
         <Route path="/tally-forms" element={<TallyFormsPage />} />
-        <Route path="/reports" element={<WorkspaceHome sectionTitle="Reporting Dashboards" />} />
+        <Route path="/reports" element={<ReportsPage />} />
         <Route path="/admin" element={<AuditLogPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

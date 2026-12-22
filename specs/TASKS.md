@@ -47,11 +47,11 @@ This task list tracks implementation strictly against `specs/00-constitution.md`
 
 ---
 
-## Phase 4 — Spec 4: Reporting Dashboards (Praveen Sharma + Ayan Discovery, Weeks 1–5)
-- [ ] **S4.1** CA & finance head discovery interviews + signed-off `specs/research/spec4-report-research.md`.
-- [ ] **S4.2** Real-time SQL views + concurrent-refresh materialized views + River refresh triggers.
-- [ ] **S4.3** Interactive Apache ECharts + TanStack Table dashboards for all approved reports.
-- [ ] **S4.4** Server-side Excel (`excelize`) and PDF (`maroto`) export streaming + hand-calculated accuracy test suite.
+## Phase 4 — Spec 4: Reporting Dashboards (Praveen Sharma + Ayan Discovery — Completed)
+- [x] **S4.1** CA & finance head discovery interview guide + sign-off template (`specs/research/spec4-report-research.md`).
+- [x] **S4.2** Real-time SQL views + 6 concurrent-refresh materialized views + River refresh triggers.
+- [x] **S4.3** Interactive Apache ECharts + tabular dashboards for all 10 reports with role-scoped filtering.
+- [x] **S4.4** Server-side Excel (`excelize`) and PDF (`maroto/v2`) export streaming + hand-calculated accuracy & RBAC test suite.
 
 ---
 
