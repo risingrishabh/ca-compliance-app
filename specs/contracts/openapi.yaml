@@ -1,0 +1,529 @@
+openapi: 3.1.0
+info:
+  title: CA Compliance and Reconciliation App API
+  version: 0.1.0
+  description: >
+    Unified REST + SSE contract served by the Go (chi) backend in both Offline Windows
+    and Cloud Web deployment modes. All monetary fields use integer paise (*_paise).
+servers:
+  - url: http://localhost:8080/api/v1
+    description: Offline Windows / Local Dev Server
+  - url: https://api.ca-compliance.example.in/api/v1
+    description: Cloud Web Server (GCP Mumbai)
+
+security:
+  - SessionCookie: []
+  - BearerToken: []
+
+tags:
+  - name: System
+  - name: Auth
+  - name: Onboarding
+  - name: Rules
+  - name: Tally
+  - name: Forms
+  - name: Reconciliation
+  - name: Review
+  - name: Reports
+  - name: Connector
+
+paths:
+  # ---------------------------------------------------------------------------
+  # SYSTEM & REAL-TIME EVENTS
+  # ---------------------------------------------------------------------------
+  /healthz:
+    get:
+      tags: [System]
+      security: []
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Alive
+  /readyz:
+    get:
+      tags: [System]
+      security: []
+      summary: Readiness probe (PostgreSQL + River + App mode)
+      responses:
+        "200":
+          description: Ready
+  /events/stream:
+    get:
+      tags: [System]
+      summary: Server-Sent Events stream for live review queue, sync, and alert updates
+      responses:
+        "200":
+          description: text/event-stream
+
+  # ---------------------------------------------------------------------------
+  # AUTH & USERS (SHARED FOUNDATION)
+  # ---------------------------------------------------------------------------
+  /auth/login:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Authenticate with email & Argon2id password, sets HttpOnly session cookie
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        "200":
+          description: Authenticated session
+        "401":
+          $ref: "#/components/responses/Problem"
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke current session token
+      responses:
+        "204": { description: Logged out }
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current authenticated user profile, role, and app deployment mode
+      responses:
+        "200": { description: User context }
+  /users:
+    get:
+      tags: [Auth]
+      summary: List firm users (Admin/CA/Manager)
+      responses:
+        "200": { description: User list }
+    post:
+      tags: [Auth]
+      summary: Create firm user (Admin only)
+      responses:
+        "201": { description: Created user }
+
+  # ---------------------------------------------------------------------------
+  # SPEC 1: COMPANY ONBOARDING, RULES, CALENDAR & DOCUMENTS
+  # ---------------------------------------------------------------------------
+  /onboarding/question-tree:
+    get:
+      tags: [Onboarding]
+      summary: Get active branching questionnaire JSON tree
+      responses:
+        "200": { description: Active question tree }
+  /companies:
+    get:
+      tags: [Onboarding]
+      summary: List accessible client companies
+      parameters:
+        - name: fy
+          in: query
+          schema: { type: string, example: "2026-27" }
+      responses:
+        "200": { description: Company list }
+    post:
+      tags: [Onboarding]
+      summary: Create company with statutory details, GSTINs, directors, and auditor
+      responses:
+        "201": { description: Created company }
+  /companies/{companyId}:
+    get:
+      tags: [Onboarding]
+      summary: Get full company profile and child registrations
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      responses:
+        "200": { description: Company profile }
+    patch:
+      tags: [Onboarding]
+      summary: Update company profile details
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      responses:
+        "200": { description: Updated company }
+  /companies/{companyId}/onboarding-answers:
+    put:
+      tags: [Onboarding]
+      summary: Save branching questionnaire answers & trigger applicability + calendar + document generation
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [financial_year, answers]
+              properties:
+                financial_year: { type: string, example: "2026-27" }
+                answers: { type: object }
+      responses:
+        "200":
+          description: Applicable forms, generated compliance calendar (with backlog), and document checklist
+  /companies/{companyId}/calendar:
+    get:
+      tags: [Onboarding]
+      summary: Get company compliance calendar with due dates, extensions, and backlog flags
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+        - name: fy
+          in: query
+          required: true
+          schema: { type: string }
+        - name: backlog_only
+          in: query
+          schema: { type: boolean }
+      responses:
+        "200": { description: Compliance obligations list }
+  /companies/{companyId}/documents:
+    get:
+      tags: [Onboarding]
+      summary: List required document checklist and uploaded artifacts
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+        - name: fy
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Document checklist & uploads }
+    post:
+      tags: [Onboarding]
+      summary: Upload a statutory/portal/supporting document (multipart/form-data)
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      responses:
+        "201": { description: Document stored and queued for parsing }
+  /rules/applicability:
+    get:
+      tags: [Rules]
+      summary: List data-driven applicability rules and statutory thresholds
+      responses:
+        "200": { description: Rules and thresholds }
+    post:
+      tags: [Rules]
+      summary: Create/update rule version (Admin draft; CA verify & activate)
+      responses:
+        "201": { description: Rule saved }
+  /rules/extensions:
+    post:
+      tags: [Rules]
+      summary: Record government due-date extension (recomputes affected obligations)
+      responses:
+        "201": { description: Extension applied }
+
+  # ---------------------------------------------------------------------------
+  # SPEC 2: TALLY SYNC, FORM PREPARATION, RECONCILIATION & PUSH
+  # ---------------------------------------------------------------------------
+  /companies/{companyId}/tally/connection:
+    put:
+      tags: [Tally]
+      summary: Configure Tally HTTP endpoint or issue Web-mode connector token
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      responses:
+        "200": { description: Tally connection saved }
+  /companies/{companyId}/tally/sync:
+    post:
+      tags: [Tally]
+      summary: Trigger full or incremental Tally sync (enqueues River job)
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [financial_year, sync_type]
+              properties:
+                financial_year: { type: string }
+                sync_type: { type: string, enum: [full, incremental] }
+      responses:
+        "202": { description: Sync job queued }
+  /companies/{companyId}/forms/prepare:
+    post:
+      tags: [Forms]
+      summary: Deterministically prepare a form (GSTR-1, GSTR-3B, PMT-06, Form 138/140/144/143, EPF ECR, ESIC)
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [obligation_id]
+              properties:
+                obligation_id: { type: string, format: uuid }
+      responses:
+        "202": { description: Form preparation job queued }
+  /forms/{preparedFormId}:
+    get:
+      tags: [Forms]
+      summary: Get prepared form with every cell's value, formula, source vouchers, and diff highlight
+      parameters:
+        - $ref: "#/components/parameters/PreparedFormId"
+      responses:
+        "200": { description: Prepared form detail }
+  /forms/{preparedFormId}/artifact:
+    get:
+      tags: [Forms]
+      summary: Download generated portal JSON / FVU-validated TDS txt / EPF ECR file
+      parameters:
+        - $ref: "#/components/parameters/PreparedFormId"
+      responses:
+        "200": { description: Binary/text download }
+  /forms/{preparedFormId}/mark-filed:
+    post:
+      tags: [Forms]
+      summary: Mark an Approved form as Filed and record government acknowledgement number
+      parameters:
+        - $ref: "#/components/parameters/PreparedFormId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [filed_date, acknowledgement_number]
+              properties:
+                filed_date: { type: string, format: date }
+                acknowledgement_number: { type: string }
+      responses:
+        "200": { description: Form marked filed }
+  /companies/{companyId}/reconciliations/run:
+    post:
+      tags: [Reconciliation]
+      summary: Run deterministic reconciliation engine (all match pairs + backward/forward + liability ledger)
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      responses:
+        "202": { description: Reconciliation queued }
+  /companies/{companyId}/liability-ledger:
+    get:
+      tags: [Reconciliation]
+      summary: Get rolling monthly tax liability ledger (opening shortfall, due, paid, outstanding, interest)
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+        - name: fy
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Liability ledger rows }
+  /tally-pushes/{pushId}/preview:
+    get:
+      tags: [Tally]
+      summary: Get exact Dr/Cr double-entry preview, [CAAPP] reference tag, and frozen Tally XML
+      parameters:
+        - name: pushId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Push preview }
+
+  # ---------------------------------------------------------------------------
+  # SPEC 3: CA REVIEW DASHBOARD, RISK FLAGS, ACTIONS & AUDIT LOG
+  # ---------------------------------------------------------------------------
+  /review/overview:
+    get:
+      tags: [Review]
+      summary: Client overview ranked by risk_score DESC with open findings, due-soon, and overdue counts
+      parameters:
+        - name: fy
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Ranked client overview }
+  /review/queue:
+    get:
+      tags: [Review]
+      summary: Unified CA review queue across forms, findings, Tally push previews, and new-form alerts
+      parameters:
+        - name: company_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: item_type
+          in: query
+          schema: { type: string }
+        - name: severity
+          in: query
+          schema: { type: string, enum: [high, medium, low] }
+      responses:
+        "200": { description: Review queue items }
+  /findings/{findingId}:
+    get:
+      tags: [Review]
+      summary: Risk flag detail with source entries, document refs, React Flow affected-form DAG, and suggested correction
+      parameters:
+        - $ref: "#/components/parameters/FindingId"
+      responses:
+        "200": { description: Finding detail and dependency graph }
+  /review/items/{itemId}/action:
+    post:
+      tags: [Review]
+      summary: Execute role-gated review action (approve, edit_and_approve, reject, ask_client, accept_difference)
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [approve, edit_and_approve, reject, ask_client, accept_difference]
+                reason: { type: string }
+                edited_fields:
+                  type: array
+                  items:
+                    type: object
+                    required: [field_key, value_paise]
+                    properties:
+                      field_key: { type: string }
+                      value_paise: { type: integer, format: int64 }
+                approve_tally_push: { type: boolean }
+      responses:
+        "200": { description: Action applied, downstream forms recalculated, audit logged }
+        "403": { $ref: "#/components/responses/Problem" }
+  /audit-logs:
+    get:
+      tags: [Review]
+      summary: Query append-only audit trail (filterable by company, entity, actor)
+      responses:
+        "200": { description: Audit log entries }
+
+  # ---------------------------------------------------------------------------
+  # SPEC 4: REPORTING DASHBOARDS & EXPORTS
+  # ---------------------------------------------------------------------------
+  /reports/{reportKey}:
+    get:
+      tags: [Reports]
+      summary: Fetch interactive chart + table dataset for a report key
+      parameters:
+        - $ref: "#/components/parameters/ReportKey"
+        - name: company_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: fy
+          in: query
+          required: true
+          schema: { type: string }
+        - name: form_type
+          in: query
+          schema: { type: string }
+      responses:
+        "200": { description: Report JSON payload with data_as_of timestamp }
+  /reports/{reportKey}/export:
+    get:
+      tags: [Reports]
+      summary: Stream formatted Excel (.xlsx via excelize) or PDF (.pdf via maroto) report
+      parameters:
+        - $ref: "#/components/parameters/ReportKey"
+        - name: format
+          in: query
+          required: true
+          schema: { type: string, enum: [xlsx, pdf] }
+        - name: company_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: fy
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Attachment stream }
+
+  # ---------------------------------------------------------------------------
+  # WEB-MODE TALLY CONNECTOR PROTOCOL
+  # ---------------------------------------------------------------------------
+  /connector/heartbeat:
+    post:
+      tags: [Connector]
+      summary: Windows Tally connector heartbeat and loaded company report
+      responses:
+        "200": { description: Heartbeat acknowledged }
+  /connector/jobs/next:
+    get:
+      tags: [Connector]
+      summary: Poll next queued Tally pull or CA-approved push command
+      responses:
+        "200": { description: Next connector job or 204 if idle }
+        "204": { description: No pending jobs }
+  /connector/jobs/{jobId}/result:
+    post:
+      tags: [Connector]
+      summary: Upload compressed Tally XML response payload
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Result accepted }
+
+components:
+  securitySchemes:
+    SessionCookie:
+      type: apiKey
+      in: cookie
+      name: ca_session
+    BearerToken:
+      type: http
+      scheme: bearer
+  parameters:
+    CompanyId:
+      name: companyId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PreparedFormId:
+      name: preparedFormId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    FindingId:
+      name: findingId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    ReportKey:
+      name: reportKey
+      in: path
+      required: true
+      schema:
+        type: string
+        enum:
+          - compliance_status
+          - due_date_calendar
+          - tax_due_vs_paid
+          - reconciliation_summary
+          - gst_itc_report
+          - tds_credit_report
+          - client_risk_trend
+          - team_workload
+          - monthly_mis
+          - filing_history
+  responses:
+    Problem:
+      description: RFC 7807 error details
+      content:
+        application/problem+json:
+          schema:
+            type: object
+            required: [type, title, status, detail]
+            properties:
+              type: { type: string }
+              title: { type: string }
+              status: { type: integer }
+              detail: { type: string }
+              request_id: { type: string }
