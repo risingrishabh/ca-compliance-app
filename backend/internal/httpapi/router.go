@@ -18,18 +18,20 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/config"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/db/sqlcgen"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
 )
 
 type ServerDeps struct {
-	Config  config.Config
-	Pool    *pgxpool.Pool
-	Queries *sqlcgen.Queries
-	Auth    *auth.Service
-	Audit   *audit.Logger
-	LLM     *llm.SafeGateway
-	SSE     *sse.Broker
-	Logger  *slog.Logger
+	Config     config.Config
+	Pool       *pgxpool.Pool
+	Queries    *sqlcgen.Queries
+	Auth       *auth.Service
+	Audit      *audit.Logger
+	LLM        *llm.SafeGateway
+	SSE        *sse.Broker
+	Onboarding *onboarding.Service
+	Logger     *slog.Logger
 }
 
 func NewRouter(d ServerDeps) http.Handler {
@@ -80,6 +82,11 @@ func NewRouter(d ServerDeps) http.Handler {
 
 			// Append-only audit log query
 			priv.With(auth.RequireRoles(auth.RoleAdmin, auth.RoleCA, auth.RoleManager)).Get("/audit-logs", handleListAuditLogs(d))
+
+			// Spec 1: Company Onboarding, Applicability Rules, Calendar, Backlog & Documents
+			if d.Onboarding != nil {
+				onboarding.NewHandlers(d.Onboarding).RegisterRoutes(priv)
+			}
 
 			// Foundation CA-only guard endpoint (used by RBAC integration tests & Spec 3 approvals)
 			priv.With(auth.RequireRoles(auth.RoleCA)).Post("/ca/verify-approval-authority", func(w http.ResponseWriter, r *http.Request) {

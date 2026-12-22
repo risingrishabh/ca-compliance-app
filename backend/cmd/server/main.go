@@ -20,7 +20,9 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/httpapi"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/jobs"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/storage"
 )
 
 type serverProgram struct {
@@ -77,6 +79,11 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 	}
 	auditLogger := audit.NewLogger(queries)
 
+	fileStore, err := storage.NewLocalEncryptedStore(cfg.StorageLocalDir, cfg.StorageEncKey)
+	if err != nil {
+		return err
+	}
+
 	llmProv, err := llm.NewProvider(llm.ClientConfig{
 		Provider: cfg.LLMProvider,
 		BaseURL:  cfg.LLMBaseURL,
@@ -87,6 +94,8 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	llmGW := llm.NewSafeGateway(llmProv)
+	broker := sse.NewBroker()
+	onboardingSvc := onboarding.NewService(onboarding.NewRepository(pool), fileStore, auditLogger, broker)
 
 	riverClient, err := jobs.NewClient(pool, logger)
 	if err != nil {
@@ -102,14 +111,15 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 	}()
 
 	router := httpapi.NewRouter(httpapi.ServerDeps{
-		Config:  cfg,
-		Pool:    pool,
-		Queries: queries,
-		Auth:    authSvc,
-		Audit:   auditLogger,
-		LLM:     llmGW,
-		SSE:     sse.NewBroker(),
-		Logger:  logger,
+		Config:     cfg,
+		Pool:       pool,
+		Queries:    queries,
+		Auth:       authSvc,
+		Audit:      auditLogger,
+		LLM:        llmGW,
+		SSE:        broker,
+		Onboarding: onboardingSvc,
+		Logger:     logger,
 	})
 
 	srv := &http.Server{

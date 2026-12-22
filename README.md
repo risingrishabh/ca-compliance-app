@@ -29,7 +29,8 @@ Spec-driven monorepo for the **CA Compliance and Reconciliation App** — a sing
 
 - [x] **Spec-Driven Design Suite Complete** (`specs/` + SQL & OpenAPI contracts).
 - [x] **Phase 0: Shared Foundation Complete** — Go backend, PostgreSQL 17 + `goose`/`River`, `sqlc`, Argon2id RBAC, append-only `audit_logs`, PII masker + pluggable LLM (`mock`/`openai`/`vllm`), AES-256-GCM `FileStore`, SSE broker, React/Vite/Tailwind/`shadcn/ui` shell, Tauri 2 desktop shell, and CI workflows.
-- [ ] **Phase 1: Spec 1 — Company Onboarding & Form Decision** — next up.
+- [x] **Phase 1: Spec 1 — Company Onboarding & Form Decision Complete** — 46 dual-FY form definitions, statutory thresholds, 45 `expr` applicability rules (paired pass/fail tests), compliance calendar with extensions & September backlog, tailored Tally vs non-Tally checklist + encrypted uploads, monthly threshold re-check alerting, 5 canonical company profile tests, and React Onboarding UI.
+- [ ] **Phase 2: Spec 2 — Tally Integration, Form Preparation & Reconciliation** — next up.
 
 ## Local Quickstart
 

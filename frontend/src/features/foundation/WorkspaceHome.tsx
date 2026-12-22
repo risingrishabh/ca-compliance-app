@@ -89,7 +89,7 @@ export function WorkspaceHome({ sectionTitle }: { sectionTitle: string }) {
           <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
             {[
               { name: 'Shared Foundation', owner: 'Platform', status: 'Live', detail: 'PostgreSQL 17, River, Auth/RBAC, PII Masker, SSE, Tauri 2' },
-              { name: 'Spec 1 — Onboarding & Rules', owner: 'Praveen Sharma', status: 'Spec Approved', detail: 'Branching questions, expr rules, calendar & backlog' },
+              { name: 'Spec 1 — Onboarding & Rules', owner: 'Praveen Sharma', status: 'Live', detail: 'Branching questions, expr rules, calendar & backlog' },
               { name: 'Spec 2 — Tally & Reconcile', owner: 'Durganshu Mishra', status: 'Spec Approved', detail: 'Tally XML sync, GSTR/TDS/EPF prep, 5-step push' },
               { name: 'Spec 3 — CA Review & Risk', owner: 'Ganesh / Ayan', status: 'Spec Approved', detail: 'Risk queue, React Flow chain, Form View & audit log' },
               { name: 'Spec 4 — Reporting', owner: 'Praveen Sharma', status: 'Spec Approved', detail: 'ECharts dashboards, materialized views, Excel/PDF' },

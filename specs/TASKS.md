@@ -16,14 +16,14 @@ This task list tracks implementation strictly against `specs/00-constitution.md`
 
 ---
 
-## Phase 1 — Spec 1: Company Onboarding and Form Decision (Praveen Sharma, Weeks 1–3)
-- [ ] **S1.1** Company CRUD + GSTIN, labour registration, director/DSC, and auditor child tables & Zod-validated React forms.
-- [ ] **S1.2** Versioned branching questionnaire (`question_trees` JSONB) + dynamic frontend renderer & backend validator.
-- [ ] **S1.3** Data-driven applicability engine (`expr-lang/expr`), statutory threshold seed data, dual FY form definitions (`FY 2025-26` old vs `FY 2026-27+` new), and paired pass/fail `go test` table tests for all 30+ rules.
-- [ ] **S1.4** Calendar engine, government due-date extensions, AGM-relative dates, and mid-year onboarding backlog generator.
-- [ ] **S1.5** Tailored document checklist (Tally vs non-Tally) + encrypted upload endpoint.
-- [ ] **S1.6** Monthly River threshold re-check job + new-form alerts (Spec 3 queue + Tauri/SMTP notifier).
-- [ ] **S1.7** End-to-end verification across all 5 canonical test company profiles (including September onboarding backlog).
+## Phase 1 — Spec 1: Company Onboarding and Form Decision (Praveen Sharma — Completed)
+- [x] **S1.1** Company CRUD + GSTIN, labour registration, director/DSC, and auditor child tables & Zod-validated React forms.
+- [x] **S1.2** Versioned branching questionnaire (`question_trees` JSONB) + dynamic frontend renderer & backend validator.
+- [x] **S1.3** Data-driven applicability engine (`expr-lang/expr`), statutory threshold seed data, dual FY form definitions (`FY 2025-26` old vs `FY 2026-27+` new), and paired pass/fail `go test` table tests for all 30+ rules.
+- [x] **S1.4** Calendar engine, government due-date extensions, AGM-relative dates, and mid-year onboarding backlog generator.
+- [x] **S1.5** Tailored document checklist (Tally vs non-Tally) + encrypted upload endpoint.
+- [x] **S1.6** Monthly River threshold re-check job + new-form alerts (Spec 3 queue + Tauri/SMTP notifier).
+- [x] **S1.7** End-to-end verification across all 5 canonical test company profiles (including September onboarding backlog).
 
 ---
 

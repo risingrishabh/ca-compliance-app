@@ -4,6 +4,9 @@ import { AuthProvider, useAuth } from '@/features/auth/AuthContext';
 import { LoginPage } from '@/features/auth/LoginPage';
 import { AppShell } from '@/components/layout/AppShell';
 import { WorkspaceHome } from '@/features/foundation/WorkspaceHome';
+import { CompaniesPage } from '@/features/onboarding/CompaniesPage';
+import { OnboardingWizard } from '@/features/onboarding/OnboardingWizard';
+import { CompanyDetailPage } from '@/features/onboarding/CompanyDetailPage';
 
 const queryClient = new QueryClient();
 
@@ -27,7 +30,9 @@ function AppRoutes() {
       <Routes>
         <Route path="/" element={<WorkspaceHome sectionTitle="Client Overview" />} />
         <Route path="/review-queue" element={<WorkspaceHome sectionTitle="CA Review Task Queue" />} />
-        <Route path="/companies" element={<WorkspaceHome sectionTitle="Companies & Onboarding" />} />
+        <Route path="/companies" element={<CompaniesPage />} />
+        <Route path="/companies/new" element={<OnboardingWizard />} />
+        <Route path="/companies/:companyId" element={<CompanyDetailPage />} />
         <Route path="/tally-forms" element={<WorkspaceHome sectionTitle="Tally Sync & Form Preparation" />} />
         <Route path="/reports" element={<WorkspaceHome sectionTitle="Reporting Dashboards" />} />
         <Route path="/admin" element={<WorkspaceHome sectionTitle="Rules, Thresholds & Firm Admin" />} />
