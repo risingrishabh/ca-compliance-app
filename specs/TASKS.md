@@ -4,15 +4,15 @@ This task list tracks implementation strictly against `specs/00-constitution.md`
 
 ---
 
-## Phase 0 — Shared Foundation (Week 1 — Ready Next After Spec Approval)
-- [ ] **F0.1 Monorepo & Local Infrastructure:** `deploy/docker-compose.yml` (PostgreSQL 17), `Makefile`, `.env.example`, `backend/go.mod`, `backend/sqlc.yaml`, `deploy/Caddyfile`, `.github/workflows/ci.yml` & `release-windows.yml`.
-- [ ] **F0.2 Database Migrations & `sqlc`:** Convert `specs/contracts/schema.sql` into `goose` migrations (`0001_foundation.sql`, `0002_domain_schema.sql`), integrate `rivermigrate`, generate `internal/db/sqlcgen`, and verify PostgreSQL 17 startup + append-only `audit_logs` trigger test.
-- [ ] **F0.3 Go Server Core (`chi` + `slog` + `kardianos/service`):** Typed config (`offline` vs `web` mode), `/healthz`, `/readyz`, RFC 7807 error middleware, PII-free structured logging, graceful shutdown, and Windows service wrapper entrypoints (`cmd/server`, `cmd/connector`).
-- [ ] **F0.4 Auth, Sessions & RBAC (`internal/auth`):** Argon2id password hashing, opaque SHA-256 session tokens, cookie/bearer middleware, role permission matrix (`admin`, `ca`, `manager`, `trainee`), seed bootstrap CLI, and table-driven RBAC tests.
-- [ ] **F0.5 Pluggable LLM Gateway & PII Masker (`internal/llm`):** OpenAI-compatible HTTP client supporting `mock`, `openai`, and `vllm` (Gemma 4 31B/26B MoE); deterministic PAN/GSTIN/TAN/CIN/amount/party masker with safety assertion; River `llm_queue` offline deferral + unit tests.
-- [ ] **F0.6 Storage, River Jobs & SSE Broker:** Encrypted local `FileStore` (AES-256-GCM) + GCS driver stub; River queue registration (`default`, `tally_sync`, `reconcile`, `llm_queue`, `notifications`); authenticated `/api/v1/events/stream` SSE broker.
-- [ ] **F0.7 React + TypeScript + Vite + shadcn/ui Shell (`frontend/`):** Tailwind + shadcn/ui setup, TanStack Query + TanStack Table + React Hook Form + Zod, Indian INR paise formatter (`₹12,34,567.89`), Login screen, Role-aware AppShell (Sidebar, FY switcher, Mode/Connectivity indicator, SSE hook), and Playwright smoke test.
-- [ ] **F0.8 Tauri 2 Desktop Shell (`desktop/src-tauri`):** `tauri.conf.json`, `Cargo.toml`, Go sidecar lifecycle hooks, LAN sharing toggle, and desktop notification plugin setup.
+## Phase 0 — Shared Foundation (Week 1 — Completed)
+- [x] **F0.1 Monorepo & Local Infrastructure:** `deploy/docker-compose.yml` (PostgreSQL 17), `Makefile`, `.env.example`, `backend/go.mod`, `backend/sqlc.yaml`, `deploy/Caddyfile`, `.github/workflows/ci.yml` & `release-windows.yml`.
+- [x] **F0.2 Database Migrations & `sqlc`:** Convert `specs/contracts/schema.sql` into `goose` migrations (`0001_foundation.sql`, `0002_domain_schema.sql`), integrate `rivermigrate`, generate `internal/db/sqlcgen`, and verify PostgreSQL 17 startup + append-only `audit_logs` trigger test.
+- [x] **F0.3 Go Server Core (`chi` + `slog` + `kardianos/service`):** Typed config (`offline` vs `web` mode), `/healthz`, `/readyz`, RFC 7807 error middleware, PII-free structured logging, graceful shutdown, and Windows service wrapper entrypoints (`cmd/server`, `cmd/connector`).
+- [x] **F0.4 Auth, Sessions & RBAC (`internal/auth`):** Argon2id password hashing, opaque SHA-256 session tokens, cookie/bearer middleware, role permission matrix (`admin`, `ca`, `manager`, `trainee`), seed bootstrap CLI, and table-driven RBAC tests.
+- [x] **F0.5 Pluggable LLM Gateway & PII Masker (`internal/llm`):** OpenAI-compatible HTTP client supporting `mock`, `openai`, and `vllm` (Gemma 4 31B/26B MoE); deterministic PAN/GSTIN/TAN/CIN/amount/party masker with safety assertion; River `llm_queue` offline deferral + unit tests.
+- [x] **F0.6 Storage, River Jobs & SSE Broker:** Encrypted local `FileStore` (AES-256-GCM) + GCS driver stub; River queue registration (`default`, `tally_sync`, `reconcile`, `llm_queue`, `notifications`); authenticated `/api/v1/events/stream` SSE broker.
+- [x] **F0.7 React + TypeScript + Vite + shadcn/ui Shell (`frontend/`):** Tailwind + shadcn/ui setup, TanStack Query + TanStack Table + React Hook Form + Zod, Indian INR paise formatter (`₹12,34,567.89`), Login screen, Role-aware AppShell (Sidebar, FY switcher, Mode/Connectivity indicator, SSE hook), and Playwright smoke test.
+- [x] **F0.8 Tauri 2 Desktop Shell (`desktop/src-tauri`):** `tauri.conf.json`, `Cargo.toml`, Go sidecar lifecycle hooks, LAN sharing toggle, and desktop notification plugin setup.
 
 ---
 

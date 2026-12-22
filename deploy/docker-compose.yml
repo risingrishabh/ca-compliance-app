@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: ca-compliance-postgres
+    environment:
+      POSTGRES_DB: ca_compliance
+      POSTGRES_USER: ca_app
+      POSTGRES_PASSWORD: ca_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ca_app -d ca_compliance"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  pgdata:

@@ -1,0 +1,40 @@
+name: Windows Release (Tauri 2 + Tally Connector)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Go server sidecar & Tally connector (.exe)
+        working-directory: backend
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ../desktop/src-tauri/binaries
+          go build -o ../desktop/src-tauri/binaries/ca-server-x86_64-pc-windows-msvc.exe ./cmd/server
+          go build -o ../dist/ca-tally-connector.exe ./cmd/connector
+
+      - name: Build React Frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Tauri 2 Windows Installer
+        working-directory: desktop
+        run: |
+          npm ci
+          npx tauri build

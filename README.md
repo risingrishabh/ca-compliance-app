@@ -27,5 +27,16 @@ Spec-driven monorepo for the **CA Compliance and Reconciliation App** — a sing
 
 ## Current Status
 
-- [x] **Spec-Driven Design Suite Complete** (`specs/` + SQL & OpenAPI contracts) — awaiting review & sign-off.
-- [ ] **Phase 0: Shared Foundation** — ready to scaffold upon spec approval.
+- [x] **Spec-Driven Design Suite Complete** (`specs/` + SQL & OpenAPI contracts).
+- [x] **Phase 0: Shared Foundation Complete** — Go backend, PostgreSQL 17 + `goose`/`River`, `sqlc`, Argon2id RBAC, append-only `audit_logs`, PII masker + pluggable LLM (`mock`/`openai`/`vllm`), AES-256-GCM `FileStore`, SSE broker, React/Vite/Tailwind/`shadcn/ui` shell, Tauri 2 desktop shell, and CI workflows.
+- [ ] **Phase 1: Spec 1 — Company Onboarding & Form Decision** — next up.
+
+## Local Quickstart
+
+```bash
+cp .env.example .env
+make db-up            # Start PostgreSQL 17 via Docker Compose
+make test-backend     # Run migrations + race-checked unit & integration tests
+make dev-backend      # Start Go server on :8080 (auto-migrates & seeds dev roles)
+make dev-frontend     # Start React/Vite dev server on :5173
+```

@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/kardianos/service"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/audit"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/auth"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/config"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/db"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/db/sqlcgen"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/httpapi"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/jobs"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
+)
+
+type serverProgram struct {
+	logger  *slog.Logger
+	cancel  context.CancelFunc
+	stopped chan struct{}
+}
+
+func (p *serverProgram) Start(_ service.Service) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
+	p.stopped = make(chan struct{})
+	go func() {
+		defer close(p.stopped)
+		if err := runServer(ctx, p.logger); err != nil && !errors.Is(err, context.Canceled) {
+			p.logger.Error("server exited with error", slog.String("error", err.Error()))
+		}
+	}()
+	return nil
+}
+
+func (p *serverProgram) Stop(_ service.Service) error {
+	if p.cancel != nil {
+		p.cancel()
+	}
+	if p.stopped != nil {
+		<-p.stopped
+	}
+	return nil
+}
+
+func runServer(ctx context.Context, logger *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+
+	pool, err := db.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if cfg.AutoMigrate {
+		if err := db.MigrateUp(ctx, pool); err != nil {
+			return err
+		}
+	}
+
+	queries := sqlcgen.New(pool)
+	authSvc := auth.NewService(queries, cfg.SessionTTL)
+	if err := authSvc.SeedDefaultUsers(ctx); err != nil {
+		return err
+	}
+	auditLogger := audit.NewLogger(queries)
+
+	llmProv, err := llm.NewProvider(llm.ClientConfig{
+		Provider: cfg.LLMProvider,
+		BaseURL:  cfg.LLMBaseURL,
+		Model:    cfg.LLMModel,
+		APIKey:   cfg.LLMAPIKey,
+	})
+	if err != nil {
+		return err
+	}
+	llmGW := llm.NewSafeGateway(llmProv)
+
+	riverClient, err := jobs.NewClient(pool, logger)
+	if err != nil {
+		return err
+	}
+	if err := riverClient.Start(ctx); err != nil {
+		return err
+	}
+	defer func() {
+		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = riverClient.Stop(stopCtx)
+	}()
+
+	router := httpapi.NewRouter(httpapi.ServerDeps{
+		Config:  cfg,
+		Pool:    pool,
+		Queries: queries,
+		Auth:    authSvc,
+		Audit:   auditLogger,
+		LLM:     llmGW,
+		SSE:     sse.NewBroker(),
+		Logger:  logger,
+	})
+
+	srv := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           router,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		logger.Info("ca_compliance_server_listening",
+			slog.String("addr", cfg.HTTPAddr),
+			slog.String("mode", string(cfg.AppMode)),
+			slog.String("llm_provider", llmGW.ProviderName()),
+		)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	case err := <-errCh:
+		return err
+	}
+}
+
+func main() {
+	svcFlag := flag.String("service", "", "Windows service control: install, uninstall, start, stop")
+	flag.Parse()
+
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	if *svcFlag != "" {
+		prg := &serverProgram{logger: logger}
+		s, err := service.New(prg, &service.Config{
+			Name:        "CAComplianceServer",
+			DisplayName: "CA Compliance and Reconciliation Server",
+			Description: "Local/LAN Go HTTP API and background job engine for the CA Compliance app.",
+		})
+		if err != nil {
+			logger.Error("service init failed", slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		if err := service.Control(s, *svcFlag); err != nil {
+			logger.Error("service control failed", slog.String("action", *svcFlag), slog.String("error", err.Error()))
+			os.Exit(1)
+		}
+		return
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := runServer(ctx, logger); err != nil {
+		logger.Error("server terminated", slog.String("error", err.Error()))
+		os.Exit(1)
+	}
+}

@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ca_compliance}
+      POSTGRES_USER: ${POSTGRES_USER:-ca_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata_prod:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ca_app} -d ${POSTGRES_DB:-ca_compliance}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_MODE: web
+      HTTP_ADDR: 0.0.0.0:8080
+      DATABASE_URL: postgres://${POSTGRES_USER:-ca_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ca_compliance}?sslmode=disable
+      AUTO_MIGRATE: "true"
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-local_encrypted}
+      STORAGE_LOCAL_DIR: /data/files
+      STORAGE_ENC_KEY_B64: ${STORAGE_ENC_KEY_B64:?set 32-byte base64 key}
+      LLM_PROVIDER: ${LLM_PROVIDER:-vllm}
+      LLM_BASE_URL: ${LLM_BASE_URL:-http://vllm:8000/v1}
+      LLM_MODEL: ${LLM_MODEL:-google/gemma-4-31b-it}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+    volumes:
+      - vault_data:/data/files
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - server
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  pgdata_prod:
+  vault_data:
+  caddy_data:
+  caddy_config:
