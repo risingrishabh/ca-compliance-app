@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -126,22 +127,26 @@ func TestGapClosureEndToEnd(t *testing.T) {
 	}
 
 	// 1. Create a company, PATCH its profile, and run onboarding
+	uniq4 := fmt.Sprintf("%04d", time.Now().UnixNano()%10000)
+	pan := "AAACG" + uniq4 + "A"
+	tan := "MUMG" + uniq4 + "1B"
+	gstin := "27" + pan + "1Z5"
 	res := doReq(http.MethodPost, ts.URL+"/api/v1/companies", caTok, map[string]any{
-		"legal_name":            "GapClose Engineering Pvt Ltd",
+		"legal_name":            "GapClose Engineering Pvt Ltd " + uniq4,
 		"trade_name":            "GapClose",
 		"entity_type":           "pvt_ltd",
-		"cin":                   "U72900MH2023PTC888111",
+		"cin":                   "U72900MH2023PTC88" + uniq4,
 		"date_of_incorporation": "2023-04-01",
-		"pan":                   "AAACG8881A",
-		"tan":                   "MUMG88811B",
+		"pan":                   pan,
+		"tan":                   tan,
 		"registered_state_code": "27",
-		"email":                 "cfo@gapclose.in",
+		"email":                 "cfo+" + uniq4 + "@gapclose.in",
 		"phone":                 "9820099988",
 		"accounting_software":   "tally",
 		"onboarding_date":       "2026-06-15",
 		"gstins": []map[string]any{
 			{
-				"gstin":             "27AAACG8881A1Z5",
+				"gstin":             gstin,
 				"state_code":        "27",
 				"registration_type": "regular",
 				"filing_frequency":  "monthly",

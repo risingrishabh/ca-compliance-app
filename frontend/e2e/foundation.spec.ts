@@ -31,9 +31,23 @@ test.describe('CA Compliance App — Live E2E Across Specs 1–4', () => {
     await expect(page).toHaveURL(/\/companies\/[0-9a-f-]+/, { timeout: 15_000 });
     await expect(page.getByRole('heading', { name: new RegExp(`E2E Tech ${uniqueSuffix} Pvt Ltd`) })).toBeVisible();
 
-    // 3. Spec 2: Tally & Forms workspace renders
+    // 2b. Spec 1: Inline Edit Company Profile (PATCH /api/v1/companies/{id})
+    await page.getByRole('button', { name: /Edit Company Profile/i }).click();
+    await expect(page.getByRole('heading', { name: /Edit Company Profile/i })).toBeVisible();
+    await page.getByLabel('Trade Name').fill(`E2E Trade ${uniqueSuffix}`);
+    await page.getByRole('button', { name: /Save Profile Changes/i }).click();
+    await expect(page.getByText(/Company profile updated and recorded in audit log/i)).toBeVisible({ timeout: 10_000 });
+
+    // 3. Spec 2: Tally & Forms workspace + Portal Uploads + Masked LLM Field Mappings
     await page.goto('/tally-forms');
     await expect(page.getByRole('heading', { name: /Tally/i }).first()).toBeVisible();
+    await page.getByRole('button', { name: /Tally Sync & Portal Uploads/i }).click();
+    await expect(page.getByText(/Portal & External Filing Ingestion/i)).toBeVisible();
+    await page.getByRole('button', { name: /Field Mappings/i }).click();
+    await page.getByRole('button', { name: /Propose Mapping \(Masked LLM\)/i }).click();
+    await expect(page.getByText(/Proposed .* mapping v/i)).toBeVisible({ timeout: 10_000 });
+    await page.getByRole('button', { name: /Approve Mapping \(CA\)/i }).first().click();
+    await expect(page.getByText(/Approved .* mapping v/i)).toBeVisible({ timeout: 10_000 });
 
     // 4. Spec 3: Review Queue & Client Queries tab
     await page.goto('/review-queue');

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, DatabaseZap, Download, FileCode2, Play, RefreshCw, Send } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, DatabaseZap, Download, FileCode2, GitCompare, Layers, Play, RefreshCw, Send, Upload } from 'lucide-react';
 import { onboardingApi } from '@/api/onboarding';
 import { tallyApi } from '@/api/tally';
 import { useAuth } from '@/features/auth/AuthContext';
@@ -10,14 +10,24 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 
+const PREPARABLE_FORM_CODES = new Set(['GSTR_1', 'GSTR_3B', 'PMT_06', 'TDS_RES_Q', 'TDS_SAL_Q', 'TDS_NRI_Q', 'TCS_Q', 'EPF_ECR', 'ESIC_RETURN']);
+
 export function TallyFormsPage() {
   const { session, financialYear } = useAuth();
   const queryClient = useQueryClient();
 
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>('');
-  const [tab, setTab] = useState<'sync' | 'forms' | 'reconcile' | 'pushes'>('reconcile');
+  const [tab, setTab] = useState<'sync' | 'forms' | 'reconcile' | 'pushes' | 'mappings'>('reconcile');
+  const [connMode, setConnMode] = useState<'direct_lan' | 'cloud_connector' | 'file_export'>('direct_lan');
   const [tallyUrl, setTallyUrl] = useState('http://127.0.0.1:9000');
   const [tallyCompanyName, setTallyCompanyName] = useState('');
+  const [issuedConnectorToken, setIssuedConnectorToken] = useState<string | null>(null);
+
+  const [extSourceType, setExtSourceType] = useState('gstr2b');
+  const [extPeriodKey, setExtPeriodKey] = useState('2026-04');
+  const [selectedObligationId, setSelectedObligationId] = useState('');
+  const [mappingFormCode, setMappingFormCode] = useState('GSTR_1');
+  const [mappingNotes, setMappingNotes] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -28,6 +38,11 @@ export function TallyFormsPage() {
   const companies = companiesQ.data?.companies ?? [];
   const activeCompanyId = selectedCompanyId || companies[0]?.id || '';
 
+  const calendarQ = useQuery({
+    queryKey: ['calendar', activeCompanyId, financialYear],
+    queryFn: () => onboardingApi.getCalendar(activeCompanyId, financialYear, false),
+    enabled: Boolean(activeCompanyId),
+  });
   const formsQ = useQuery({
     queryKey: ['tally-forms', activeCompanyId, financialYear],
     queryFn: () => tallyApi.listForms(activeCompanyId, financialYear),
@@ -48,6 +63,10 @@ export function TallyFormsPage() {
     queryFn: () => tallyApi.listPushes(activeCompanyId, financialYear),
     enabled: Boolean(activeCompanyId),
   });
+  const mappingsQ = useQuery({
+    queryKey: ['form-mappings'],
+    queryFn: () => tallyApi.listMappings(),
+  });
 
   const runAction = async (fn: () => Promise<string>) => {
     setErrorMsg(null);
@@ -59,15 +78,18 @@ export function TallyFormsPage() {
       await queryClient.invalidateQueries({ queryKey: ['findings'] });
       await queryClient.invalidateQueries({ queryKey: ['liability-ledger'] });
       await queryClient.invalidateQueries({ queryKey: ['tally-pushes'] });
+      await queryClient.invalidateQueries({ queryKey: ['form-mappings'] });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Action failed');
     }
   };
 
+  const preparableObligations = (calendarQ.data?.obligations ?? []).filter((ob) => PREPARABLE_FORM_CODES.has(ob.form_code));
   const forms = formsQ.data?.forms ?? [];
   const findings = findingsQ.data?.findings ?? [];
   const ledger = ledgerQ.data?.ledger ?? [];
   const pushes = pushesQ.data?.pushes ?? [];
+  const mappings = mappingsQ.data?.mappings ?? [];
 
   return (
     <div className="space-y-6 max-w-6xl">
@@ -75,7 +97,7 @@ export function TallyFormsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Tally Sync, Forms &amp; Reconciliation</h1>
           <p className="text-sm text-slate-500 mt-1">
-            Spec 2 — Pull TallyPrime books, prepare GSTR/TDS/EPF returns, run deterministic reconciliation, and push CA-approved adjustments.
+            Spec 2 — Pull TallyPrime books (LAN, Web Connector, or backup file), ingest portal JSON/PDFs, prepare GSTR/TDS/EPF/ESIC returns, and push CA-approved adjustments.
           </p>
         </div>
 
@@ -116,7 +138,7 @@ export function TallyFormsPage() {
         <div className="rounded-md border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">{errorMsg}</div>
       )}
 
-      <div className="flex items-center gap-2 border-b border-slate-200 pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-2">
         <Button variant={tab === 'reconcile' ? 'default' : 'ghost'} size="sm" onClick={() => setTab('reconcile')}>
           <AlertTriangle className="h-4 w-4" />
           Findings &amp; Liability ({findings.length})
@@ -131,78 +153,202 @@ export function TallyFormsPage() {
         </Button>
         <Button variant={tab === 'sync' ? 'default' : 'ghost'} size="sm" onClick={() => setTab('sync')}>
           <DatabaseZap className="h-4 w-4" />
-          Tally Connection &amp; Sync
+          Tally Sync &amp; Portal Uploads
+        </Button>
+        <Button variant={tab === 'mappings' ? 'default' : 'ghost'} size="sm" onClick={() => setTab('mappings')}>
+          <Layers className="h-4 w-4" />
+          Field Mappings ({mappings.length})
         </Button>
       </div>
 
       {tab === 'sync' && activeCompanyId && (
-        <Card>
-          <CardHeader>
-            <CardTitle>TallyPrime HTTP XML Connection</CardTitle>
-            <CardDescription>
-              Offline mode connects directly to TallyPrime (:9000) on LAN; Web mode uses the Windows Connector service over HTTPS.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>TallyPrime Connection (Direct LAN / Web Connector / Backup File)</CardTitle>
+              <CardDescription>
+                Offline mode connects directly to TallyPrime (:9000) on LAN; Web mode uses the Windows Connector service over HTTPS.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="text-xs font-medium text-slate-700">Connection Mode</label>
+                  <select
+                    value={connMode}
+                    onChange={(e) => setConnMode(e.target.value as 'direct_lan' | 'cloud_connector' | 'file_export')}
+                    className="flex h-9 w-full rounded-md border border-slate-300 bg-white px-2.5 text-sm"
+                  >
+                    <option value="direct_lan">Direct LAN (:9000)</option>
+                    <option value="cloud_connector">Cloud Web Connector (Windows Service)</option>
+                    <option value="file_export">Offline Backup File Upload Only</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700">TallyPrime HTTP URL</label>
+                  <Input value={tallyUrl} onChange={(e) => setTallyUrl(e.target.value)} placeholder="http://127.0.0.1:9000" disabled={connMode !== 'direct_lan'} />
+                </div>
+                <div>
+                  <label className="text-xs font-medium text-slate-700">Exact Company Name in TallyPrime</label>
+                  <Input
+                    value={tallyCompanyName}
+                    onChange={(e) => setTallyCompanyName(e.target.value)}
+                    placeholder={companies.find((c) => c.id === activeCompanyId)?.legal_name ?? 'Company Name'}
+                  />
+                </div>
+              </div>
+              {issuedConnectorToken && (
+                <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-1">
+                  <div className="font-semibold">Windows Tally Connector Token (copy now — shown once):</div>
+                  <div className="font-mono break-all bg-white px-2 py-1 rounded border border-amber-200">{issuedConnectorToken}</div>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    void runAction(async () => {
+                      const name = tallyCompanyName || companies.find((c) => c.id === activeCompanyId)?.legal_name || '';
+                      const saved = await tallyApi.saveConnection(activeCompanyId, {
+                        mode: connMode,
+                        tally_host_url: connMode === 'direct_lan' ? tallyUrl : '',
+                        tally_company_name: name,
+                      });
+                      setIssuedConnectorToken(saved.connector_token ?? null);
+                      return `Tally connection saved (${connMode}).`;
+                    })
+                  }
+                >
+                  Save Connection
+                </Button>
+                <Button
+                  onClick={() =>
+                    void runAction(async () => {
+                      const res = await tallyApi.sync(activeCompanyId, financialYear, 'full');
+                      return `Full sync complete: ${res.ledgers_synced} ledgers, ${res.vouchers_upserted} vouchers (ALTERID ${res.to_alter_id}).`;
+                    })
+                  }
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  Run Full Sync
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() =>
+                    void runAction(async () => {
+                      const res = await tallyApi.sync(activeCompanyId, financialYear, 'incremental');
+                      return `Incremental sync complete: ${res.vouchers_upserted} changed voucher(s) up to ALTERID ${res.to_alter_id}.`;
+                    })
+                  }
+                >
+                  Incremental Sync (ALTERID)
+                </Button>
+                <label className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                  <Upload className="h-4 w-4" />
+                  Import Tally XML/JSON Backup
+                  <input
+                    type="file"
+                    accept=".xml,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      void runAction(async () => {
+                        const res = await tallyApi.importBackup(activeCompanyId, financialYear, file);
+                        return `Backup imported: ${res.ledgers_synced} ledgers, ${res.vouchers_upserted} vouchers.`;
+                      });
+                    }}
+                  />
+                </label>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Portal &amp; External Filing Ingestion (JSON / PDF / OCR)</CardTitle>
+              <CardDescription>
+                Upload GSTR-2B, Filed GSTR-1, Form 168 / 26AS / AIS, or Annual Returns (Form 26/3CD, Form 66/29B, ITR-6) for deterministic reconciliation.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-end gap-3">
               <div>
-                <label className="text-xs font-medium text-slate-700">TallyPrime HTTP URL</label>
-                <Input value={tallyUrl} onChange={(e) => setTallyUrl(e.target.value)} placeholder="http://127.0.0.1:9000" />
+                <label className="text-xs font-medium text-slate-700">Source Type</label>
+                <select
+                  value={extSourceType}
+                  onChange={(e) => setExtSourceType(e.target.value)}
+                  className="flex h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm"
+                >
+                  <option value="gstr2b">GSTR-2B (Portal JSON)</option>
+                  <option value="filed_gstr1">Filed GSTR-1 (Portal JSON)</option>
+                  <option value="form_168">Form 168 / 26AS (JSON or PDF)</option>
+                  <option value="ais">AIS Statement (JSON or PDF)</option>
+                  <option value="filed_tds">Filed TDS Return (JSON or PDF)</option>
+                  <option value="form_26_3cd">Form 26 / 3CD Tax Audit (JSON or PDF)</option>
+                  <option value="form_66_29b">Form 66 / 29B MAT Report (JSON or PDF)</option>
+                  <option value="itr_6">ITR-6 Annual Return (JSON or PDF)</option>
+                </select>
               </div>
               <div>
-                <label className="text-xs font-medium text-slate-700">Exact Company Name in TallyPrime</label>
-                <Input
-                  value={tallyCompanyName}
-                  onChange={(e) => setTallyCompanyName(e.target.value)}
-                  placeholder={companies.find((c) => c.id === activeCompanyId)?.legal_name ?? 'Company Name'}
+                <label className="text-xs font-medium text-slate-700">Period Key</label>
+                <Input value={extPeriodKey} onChange={(e) => setExtPeriodKey(e.target.value)} placeholder="2026-04 or FY2026-27" className="w-40" />
+              </div>
+              <label className="inline-flex items-center gap-1.5 rounded-md bg-indigo-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-indigo-700 cursor-pointer">
+                <Upload className="h-4 w-4" />
+                Upload &amp; Parse File
+                <input
+                  type="file"
+                  accept=".json,.pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    void runAction(async () => {
+                      const res = await tallyApi.ingestExternalFiling(activeCompanyId, financialYear, extSourceType, extPeriodKey, file);
+                      return `Ingested ${res.ingested_records} normalized record(s) from ${res.source_type} (${res.period_key}).`;
+                    });
+                  }}
                 />
-              </div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                onClick={() =>
-                  void runAction(async () => {
-                    const name = tallyCompanyName || companies.find((c) => c.id === activeCompanyId)?.legal_name || '';
-                    await tallyApi.saveConnection(activeCompanyId, { mode: 'direct_lan', tally_host_url: tallyUrl, tally_company_name: name });
-                    return 'TallyPrime connection saved.';
-                  })
-                }
-              >
-                Save Connection
-              </Button>
-              <Button
-                onClick={() =>
-                  void runAction(async () => {
-                    const res = await tallyApi.sync(activeCompanyId, financialYear, 'full');
-                    return `Full sync complete: ${res.ledgers_synced} ledgers, ${res.vouchers_upserted} vouchers (ALTERID ${res.to_alter_id}).`;
-                  })
-                }
-              >
-                <RefreshCw className="h-4 w-4" />
-                Run Full Sync
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() =>
-                  void runAction(async () => {
-                    const res = await tallyApi.sync(activeCompanyId, financialYear, 'incremental');
-                    return `Incremental sync complete: ${res.vouchers_upserted} changed voucher(s) up to ALTERID ${res.to_alter_id}.`;
-                  })
-                }
-              >
-                Incremental Sync (ALTERID)
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
+              </label>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {tab === 'forms' && (
         <Card>
-          <CardHeader>
-            <CardTitle>Prepared Statutory Forms (FY {financialYear})</CardTitle>
-            <CardDescription>Every cell records its deterministic formula and contributing Tally source vouchers.</CardDescription>
+          <CardHeader className="flex flex-wrap flex-row items-center justify-between gap-3">
+            <div>
+              <CardTitle>Prepared Statutory Forms (FY {financialYear})</CardTitle>
+              <CardDescription>Generate portal-ready JSON, FVU .txt, EPF ECR, or ESIC Excel with cell-level provenance.</CardDescription>
+            </div>
+            {activeCompanyId && preparableObligations.length > 0 && (
+              <div className="flex items-center gap-2">
+                <select
+                  value={selectedObligationId || preparableObligations[0]?.id || ''}
+                  onChange={(e) => setSelectedObligationId(e.target.value)}
+                  className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs max-w-xs"
+                >
+                  {preparableObligations.map((ob) => (
+                    <option key={ob.id} value={ob.id}>
+                      {ob.form_label} ({ob.period_key})
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void runAction(async () => {
+                      const obId = selectedObligationId || preparableObligations[0]?.id;
+                      const pf = await tallyApi.prepareForm(activeCompanyId, obId);
+                      return `Prepared ${pf.form_label} (${pf.period_key}) Rev ${pf.revision} and queued for CA review.`;
+                    })
+                  }
+                >
+                  Prepare Form
+                </Button>
+              </div>
+            )}
           </CardHeader>
           <CardContent className="space-y-3">
             {forms.length === 0 && <p className="text-sm text-slate-500">No forms prepared yet for this company and FY.</p>}
@@ -227,14 +373,104 @@ export function TallyFormsPage() {
                   {f.is_impacted && <p className="text-xs text-red-700">{f.impact_reason}</p>}
                   {f.fvu_validation_report && <p className="text-xs text-slate-500">{f.fvu_validation_report}</p>}
                 </div>
-                <a href={`/api/v1/forms/${f.id}/artifact`} target="_blank" rel="noreferrer">
-                  <Button variant="outline" size="sm">
-                    <Download className="h-3.5 w-3.5" />
-                    Download Artifact
-                  </Button>
-                </a>
+                <div className="flex items-center gap-2">
+                  {f.form_code === 'GSTR_1' && (
+                    <label className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
+                      <GitCompare className="h-3.5 w-3.5" />
+                      Compare vs Tally JSON
+                      <input
+                        type="file"
+                        accept=".json"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          void runAction(async () => {
+                            const cmp = await tallyApi.compareTallyGSTR1(f.id, file);
+                            return cmp.summary;
+                          });
+                        }}
+                      />
+                    </label>
+                  )}
+                  <a href={`/api/v1/forms/${f.id}/artifact`} target="_blank" rel="noreferrer">
+                    <Button variant="outline" size="sm">
+                      <Download className="h-3.5 w-3.5" />
+                      Download Artifact
+                    </Button>
+                  </a>
+                </div>
               </div>
             ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {tab === 'mappings' && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Form Field Mappings (Masked LLM Proposal + CA Approval)</CardTitle>
+            <CardDescription>
+              Propose statutory form-field mappings when portal schemas change; every mapping remains Draft until approved by the Partner CA.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex flex-wrap items-end gap-2">
+              <select
+                value={mappingFormCode}
+                onChange={(e) => setMappingFormCode(e.target.value)}
+                className="h-9 rounded-md border border-slate-300 bg-white px-2.5 text-sm"
+              >
+                <option value="GSTR_1">GSTR-1</option>
+                <option value="GSTR_3B">GSTR-3B</option>
+                <option value="TDS_RES_Q">Form 140 / 26Q</option>
+                <option value="EPF_ECR">EPF ECR</option>
+                <option value="ESIC_RETURN">ESIC Return</option>
+              </select>
+              <Input
+                className="flex-1 min-w-[240px]"
+                value={mappingNotes}
+                onChange={(e) => setMappingNotes(e.target.value)}
+                placeholder="Describe portal schema update (e.g. Table 12 HSN B2B/B2C split)..."
+              />
+              <Button
+                size="sm"
+                onClick={() =>
+                  void runAction(async () => {
+                    const m = await tallyApi.proposeMapping(mappingFormCode, mappingNotes || 'Standard statutory mapping');
+                    setMappingNotes('');
+                    return `Proposed ${m.form_code} mapping v${m.version} (${m.proposed_by}).`;
+                  })
+                }
+              >
+                Propose Mapping (Masked LLM)
+              </Button>
+            </div>
+            <div className="space-y-2">
+              {mappings.length === 0 && <p className="text-sm text-slate-500">No custom form-field mapping versions proposed yet.</p>}
+              {mappings.map((m) => (
+                <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-sm">
+                  <div>
+                    <span className="font-semibold text-slate-900">{m.form_code} v{m.version}</span>{' '}
+                    <Badge variant="outline">{m.proposed_by}</Badge>{' '}
+                    <Badge variant={m.status === 'approved' ? 'low' : 'medium'} className="capitalize">{m.status}</Badge>
+                  </div>
+                  {session?.permissions.can_approve_form && m.status !== 'approved' && (
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        void runAction(async () => {
+                          await tallyApi.approveMapping(m.id);
+                          return `Approved ${m.form_code} mapping v${m.version}.`;
+                        })
+                      }
+                    >
+                      Approve Mapping (CA)
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
           </CardContent>
         </Card>
       )}

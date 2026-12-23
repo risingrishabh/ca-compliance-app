@@ -25,15 +25,26 @@ services:
     environment:
       APP_MODE: web
       HTTP_ADDR: 0.0.0.0:8080
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       DATABASE_URL: postgres://${POSTGRES_USER:-ca_app}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-ca_compliance}?sslmode=disable
       AUTO_MIGRATE: "true"
-      STORAGE_DRIVER: ${STORAGE_DRIVER:-local_encrypted}
+      STORAGE_DRIVER: ${STORAGE_DRIVER:-gcs}
       STORAGE_LOCAL_DIR: /data/files
+      STORAGE_GCS_BUCKET: ${STORAGE_GCS_BUCKET:-}
+      STORAGE_GCS_PREFIX: ${STORAGE_GCS_PREFIX:-ca-compliance}
+      STORAGE_GCS_ENDPOINT: ${STORAGE_GCS_ENDPOINT:-}
+      GCS_ACCESS_TOKEN: ${GCS_ACCESS_TOKEN:-}
       STORAGE_ENC_KEY_B64: ${STORAGE_ENC_KEY_B64:?set 32-byte base64 key}
       LLM_PROVIDER: ${LLM_PROVIDER:-vllm}
       LLM_BASE_URL: ${LLM_BASE_URL:-http://vllm:8000/v1}
       LLM_MODEL: ${LLM_MODEL:-google/gemma-4-31b-it}
       LLM_API_KEY: ${LLM_API_KEY:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-alerts@ca-compliance.local}
     volumes:
       - vault_data:/data/files
 

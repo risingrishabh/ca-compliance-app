@@ -205,6 +205,24 @@ paths:
       summary: Create/update rule version (Admin draft; CA verify & activate)
       responses:
         "201": { description: Rule saved }
+  /rules/applicability/{ruleId}/verify:
+    post:
+      tags: [Rules]
+      summary: CA-only verification and activation of an applicability rule
+      parameters:
+        - name: ruleId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Rule verified by CA }
+        "403": { $ref: "#/components/responses/Problem" }
+  /rules/thresholds:
+    put:
+      tags: [Rules]
+      summary: Upsert an FY statutory threshold (Admin/CA only)
+      responses:
+        "200": { description: Threshold saved }
   /rules/extensions:
     post:
       tags: [Rules]
@@ -241,6 +259,14 @@ paths:
                 sync_type: { type: string, enum: [full, incremental] }
       responses:
         "202": { description: Sync job queued }
+  /companies/{companyId}/tally/import-backup:
+    post:
+      tags: [Tally]
+      summary: Upload offline TallyPrime XML or JSON backup export (multipart/form-data)
+      parameters:
+        - $ref: "#/components/parameters/CompanyId"
+      responses:
+        "201": { description: Tally backup ingested and snapshots built }
   /companies/{companyId}/forms/prepare:
     post:
       tags: [Forms]
@@ -269,11 +295,19 @@ paths:
   /forms/{preparedFormId}/artifact:
     get:
       tags: [Forms]
-      summary: Download generated portal JSON / FVU-validated TDS txt / EPF ECR file
+      summary: Download generated portal JSON / FVU-validated TDS txt / EPF ECR / ESIC Excel file
       parameters:
         - $ref: "#/components/parameters/PreparedFormId"
       responses:
         "200": { description: Binary/text download }
+  /forms/{preparedFormId}/compare-tally-export:
+    post:
+      tags: [Forms]
+      summary: Compare prepared GSTR-1 JSON against TallyPrime native GSTR-1 JSON export
+      parameters:
+        - $ref: "#/components/parameters/PreparedFormId"
+      responses:
+        "200": { description: Table-by-table discrepancy report }
   /forms/{preparedFormId}/mark-filed:
     post:
       tags: [Forms]
@@ -292,10 +326,34 @@ paths:
                 acknowledgement_number: { type: string }
       responses:
         "200": { description: Form marked filed }
+  /form-mappings:
+    get:
+      tags: [Forms]
+      summary: List form field schema mappings (draft and CA-approved)
+      responses:
+        "200": { description: Form field mappings list }
+  /form-mappings/propose:
+    post:
+      tags: [Forms]
+      summary: Propose a new form field mapping using masked LLM assistance (saved as draft)
+      responses:
+        "201": { description: Draft mapping created }
+  /form-mappings/{mappingId}/approve:
+    post:
+      tags: [Forms]
+      summary: CA-only approval of a proposed form field mapping
+      parameters:
+        - name: mappingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Mapping approved }
+        "403": { $ref: "#/components/responses/Problem" }
   /companies/{companyId}/reconciliations/run:
     post:
       tags: [Reconciliation]
-      summary: Run deterministic reconciliation engine (all match pairs + backward/forward + liability ledger)
+      summary: Run deterministic reconciliation engine (all 4 match pairs + backward/forward + liability ledger)
       parameters:
         - $ref: "#/components/parameters/CompanyId"
       responses:
@@ -362,6 +420,17 @@ paths:
         - $ref: "#/components/parameters/FindingId"
       responses:
         "200": { description: Finding detail and dependency graph }
+  /review/items/{itemId}/preview-edit:
+    post:
+      tags: [Review]
+      summary: Dry-run preview of downstream form recalculation deltas before committing Edit & Approve
+      parameters:
+        - name: itemId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Simulated downstream form deltas }
   /review/items/{itemId}/action:
     post:
       tags: [Review]
@@ -395,6 +464,30 @@ paths:
       responses:
         "200": { description: Action applied, downstream forms recalculated, audit logged }
         "403": { $ref: "#/components/responses/Problem" }
+  /client-queries:
+    get:
+      tags: [Review]
+      summary: List client clarification queries raised via Ask Client action
+      parameters:
+        - name: company_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: status
+          in: query
+          schema: { type: string, enum: [open, responded, closed] }
+      responses:
+        "200": { description: Client queries list }
+  /client-queries/{queryId}/respond:
+    post:
+      tags: [Review]
+      summary: Record client response to an open clarification query
+      parameters:
+        - name: queryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200": { description: Response recorded }
   /audit-logs:
     get:
       tags: [Review]

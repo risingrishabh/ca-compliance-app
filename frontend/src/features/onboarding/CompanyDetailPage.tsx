@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Calendar, CheckCircle2, FileText, RefreshCw, Upload } from 'lucide-react';
-import { onboardingApi } from '@/api/onboarding';
+import { AlertTriangle, Calendar, CheckCircle2, FileText, Pencil, RefreshCw, Upload, X } from 'lucide-react';
+import { onboardingApi, type CompanyProfile } from '@/api/onboarding';
 import { useAuth } from '@/features/auth/AuthContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
 
 export function CompanyDetailPage() {
   const { companyId = '' } = useParams();
@@ -16,6 +17,28 @@ export function CompanyDetailPage() {
   const [tab, setTab] = useState<'forms' | 'calendar' | 'documents'>('calendar');
   const [backlogOnly, setBacklogOnly] = useState(false);
   const [recheckMsg, setRecheckMsg] = useState<string | null>(null);
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileErr, setProfileErr] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    legal_name: string;
+    trade_name: string;
+    cin: string;
+    tan: string;
+    email: string;
+    phone: string;
+    accounting_software: CompanyProfile['accounting_software'];
+    books_maintained_upto: string;
+  }>({
+    legal_name: '',
+    trade_name: '',
+    cin: '',
+    tan: '',
+    email: '',
+    phone: '',
+    accounting_software: 'tally',
+    books_maintained_upto: '',
+  });
 
   const companyQ = useQuery({
     queryKey: ['company', companyId],
@@ -55,6 +78,49 @@ export function CompanyDetailPage() {
     await queryClient.invalidateQueries({ queryKey: ['calendar', companyId, financialYear] });
   };
 
+  const openEditProfile = () => {
+    if (!company) return;
+    setProfileErr(null);
+    setEditDraft({
+      legal_name: company.legal_name ?? '',
+      trade_name: company.trade_name ?? '',
+      cin: company.cin ?? '',
+      tan: company.tan ?? '',
+      email: company.email ?? '',
+      phone: company.phone ?? '',
+      accounting_software: company.accounting_software ?? 'tally',
+      books_maintained_upto: (company.books_maintained_upto ?? '').slice(0, 10),
+    });
+    setEditingProfile(true);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!companyId) return;
+    setSavingProfile(true);
+    setProfileErr(null);
+    try {
+      await onboardingApi.updateCompany(companyId, {
+        legal_name: editDraft.legal_name.trim(),
+        trade_name: editDraft.trade_name.trim(),
+        cin: editDraft.cin.trim(),
+        tan: editDraft.tan.trim(),
+        email: editDraft.email.trim(),
+        phone: editDraft.phone.trim(),
+        accounting_software: editDraft.accounting_software,
+        books_maintained_upto: editDraft.books_maintained_upto,
+      });
+      setEditingProfile(false);
+      setRecheckMsg('Company profile updated and recorded in audit log.');
+      await queryClient.invalidateQueries({ queryKey: ['company', companyId] });
+      await queryClient.invalidateQueries({ queryKey: ['companies'] });
+    } catch (err) {
+      setProfileErr(err instanceof Error ? err.message : 'Failed to update company profile');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
   const company = companyQ.data;
   const applicableForms = formsQ.data?.applicable_forms ?? [];
   const obligations = calendarQ.data?.obligations ?? [];
@@ -73,15 +139,33 @@ export function CompanyDetailPage() {
           </h1>
           {company && (
             <p className="text-sm text-slate-500 mt-0.5">
-              PAN <span className="font-mono">{company.pan}</span> • {company.entity_type.replace('_', ' ').toUpperCase()} •
-              Books: <strong className="uppercase">{company.accounting_software}</strong> • Onboarded {company.onboarding_date}
+              PAN <span className="font-mono">{company.pan}</span>
+              {company.tan ? (
+                <>
+                  {' '}
+                  • TAN <span className="font-mono">{company.tan}</span>
+                </>
+              ) : null}{' '}
+              • {company.entity_type.replace('_', ' ').toUpperCase()} • Books:{' '}
+              <strong className="uppercase">{company.accounting_software}</strong> • Onboarded {company.onboarding_date}
             </p>
           )}
         </div>
-        <Button variant="outline" size="sm" onClick={() => void handleSimulateRecheck()}>
-          <RefreshCw className="h-3.5 w-3.5" />
-          Run Monthly Threshold Re-Check
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant={editingProfile ? 'secondary' : 'outline'}
+            size="sm"
+            disabled={!company}
+            onClick={() => (editingProfile ? setEditingProfile(false) : openEditProfile())}
+          >
+            {editingProfile ? <X className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
+            {editingProfile ? 'Close Edit' : 'Edit Company Profile'}
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => void handleSimulateRecheck()}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Run Monthly Threshold Re-Check
+          </Button>
+        </div>
       </div>
 
       {recheckMsg && (
@@ -89,6 +173,106 @@ export function CompanyDetailPage() {
           {recheckMsg}
         </div>
       )}
+
+      {editingProfile && company && (
+        <Card className="border-indigo-200">
+          <CardHeader>
+            <CardTitle className="text-base">Edit Company Profile</CardTitle>
+            <CardDescription>
+              Updates are audited immediately via <code>PATCH /api/v1/companies/{companyId.slice(0, 8)}…</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            {profileErr && (
+              <div className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+                {profileErr}
+              </div>
+            )}
+            <form onSubmit={(e) => void handleSaveProfile(e)} className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">Legal Name</span>
+                <Input
+                  value={editDraft.legal_name}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, legal_name: e.target.value }))}
+                  required
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">Trade Name</span>
+                <Input
+                  value={editDraft.trade_name}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, trade_name: e.target.value }))}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">TAN (10-char)</span>
+                <Input
+                  value={editDraft.tan}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, tan: e.target.value.toUpperCase() }))}
+                  placeholder="MUMA12345B"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">CIN / LLPIN</span>
+                <Input
+                  value={editDraft.cin}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, cin: e.target.value.toUpperCase() }))}
+                  placeholder="U72900MH2020PTC123456"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">Contact Email</span>
+                <Input
+                  type="email"
+                  value={editDraft.email}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, email: e.target.value }))}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">Phone</span>
+                <Input
+                  value={editDraft.phone}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, phone: e.target.value }))}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">Accounting Software</span>
+                <select
+                  className="flex h-9 w-full rounded-md border border-slate-300 bg-white px-3 py-1 text-sm text-slate-900 shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-indigo-500"
+                  value={editDraft.accounting_software}
+                  onChange={(e) =>
+                    setEditDraft((d) => ({
+                      ...d,
+                      accounting_software: e.target.value as CompanyProfile['accounting_software'],
+                    }))
+                  }
+                >
+                  <option value="tally">TallyPrime</option>
+                  <option value="other">Other Accounting Software</option>
+                  <option value="none">None / Spreadsheets</option>
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">Books Maintained Up To</span>
+                <Input
+                  type="date"
+                  value={editDraft.books_maintained_upto}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, books_maintained_upto: e.target.value }))}
+                />
+              </label>
+              <div className="md:col-span-2 flex justify-end gap-2 pt-2">
+                <Button type="button" variant="ghost" size="sm" onClick={() => setEditingProfile(false)}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={savingProfile}>
+                  {savingProfile ? 'Saving...' : 'Save Profile Changes'}
+                </Button>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+      )}
+
 
       {/* Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2">

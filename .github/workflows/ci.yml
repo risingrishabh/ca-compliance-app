@@ -56,3 +56,67 @@ jobs:
           npm run typecheck
           npm test
           npm run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ca_compliance_e2e
+          POSTGRES_USER: ca_app
+          POSTGRES_PASSWORD: ca_dev_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build Go backend server
+        working-directory: backend
+        run: go build -o /tmp/ca-server ./cmd/server
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: |
+          npm ci
+          if [ ! -x /usr/bin/google-chrome ]; then npx playwright install --with-deps chromium; fi
+      - name: Run live Playwright E2E suite
+        env:
+          APP_MODE: offline
+          HTTP_ADDR: 127.0.0.1:8080
+          DATABASE_URL: postgres://ca_app:ca_dev_password@127.0.0.1:5432/ca_compliance_e2e?sslmode=disable
+          AUTO_MIGRATE: "true"
+          STORAGE_DRIVER: local_encrypted
+          STORAGE_LOCAL_DIR: /tmp/ca-e2e-files
+          LLM_PROVIDER: mock
+        run: |
+          /tmp/ca-server >/tmp/ca-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID ${VITE_PID:-} 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8080/healthz >/dev/null; then break; fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:8080/healthz
+
+          npm --prefix frontend run dev -- --host 127.0.0.1 --port 5173 >/tmp/vite.log 2>&1 &
+          VITE_PID=$!
+          for i in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:5173 >/dev/null; then break; fi
+            sleep 0.5
+          done
+
+          E2E_BASE_URL=http://127.0.0.1:5173 npm --prefix frontend run test:e2e

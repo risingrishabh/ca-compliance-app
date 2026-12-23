@@ -104,6 +104,28 @@ async function reqJSON<T>(url: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
+export interface FormFieldMapping {
+  id: string;
+  form_code: string;
+  version: number;
+  mapping_spec: Record<string, unknown>;
+  proposed_by: string;
+  status: 'draft' | 'approved';
+  approved_by?: string;
+  approved_at?: string;
+}
+
+export interface GSTR1ComparisonResult {
+  our_taxable_paise: number;
+  tally_taxable_paise: number;
+  taxable_diff_paise: number;
+  our_tax_paise: number;
+  tally_tax_paise: number;
+  tax_diff_paise: number;
+  matches: boolean;
+  summary: string;
+}
+
 export const tallyApi = {
   getConnection: (companyId: string) => reqJSON<TallyConnection>(`/api/v1/companies/${companyId}/tally/connection`),
   saveConnection: (companyId: string, cfg: Partial<TallyConnection>) =>
@@ -113,6 +135,41 @@ export const tallyApi = {
       method: 'POST',
       body: JSON.stringify({ financial_year: fy, sync_type: syncType }),
     }),
+  importBackup: async (companyId: string, fy: string, file: File) => {
+    const raw = await file.arrayBuffer();
+    const res = await fetch(`/api/v1/companies/${companyId}/tally/import-backup?fy=${encodeURIComponent(fy)}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: raw,
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      throw new ApiError(res.status, (body as ApiProblem).detail ?? 'Backup import failed');
+    }
+    return body as TallySyncSummary;
+  },
+  ingestExternalFiling: async (
+    companyId: string,
+    fy: string,
+    sourceType: string,
+    periodKey: string,
+    file: File,
+  ) => {
+    const raw = await file.arrayBuffer();
+    const params = new URLSearchParams({ fy, source_type: sourceType, period_key: periodKey });
+    const res = await fetch(`/api/v1/companies/${companyId}/external-filings?${params.toString()}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': file.type || 'application/octet-stream' },
+      body: raw,
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      throw new ApiError(res.status, (body as ApiProblem).detail ?? 'External filing upload failed');
+    }
+    return body as { ingested_records: number; source_type: string; period_key: string };
+  },
   listForms: (companyId: string, fy: string) =>
     reqJSON<{ forms: PreparedForm[] }>(`/api/v1/companies/${companyId}/forms?fy=${encodeURIComponent(fy)}`),
   prepareForm: (companyId: string, obligationId: string) =>
@@ -120,6 +177,31 @@ export const tallyApi = {
       method: 'POST',
       body: JSON.stringify({ obligation_id: obligationId }),
     }),
+  compareTallyGSTR1: async (preparedFormId: string, file: File) => {
+    const raw = await file.arrayBuffer();
+    const res = await fetch(`/api/v1/forms/${preparedFormId}/compare-tally-export`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: raw,
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      throw new ApiError(res.status, (body as ApiProblem).detail ?? 'Comparison failed');
+    }
+    return body as GSTR1ComparisonResult;
+  },
+  listMappings: (formCode?: string) => {
+    const q = formCode ? `?form_code=${encodeURIComponent(formCode)}` : '';
+    return reqJSON<{ mappings: FormFieldMapping[] }>(`/api/v1/form-mappings${q}`);
+  },
+  proposeMapping: (formCode: string, schemaNotes: string) =>
+    reqJSON<FormFieldMapping>('/api/v1/form-mappings/propose', {
+      method: 'POST',
+      body: JSON.stringify({ form_code: formCode, schema_notes: schemaNotes }),
+    }),
+  approveMapping: (mappingId: string) =>
+    reqJSON<FormFieldMapping>(`/api/v1/form-mappings/${mappingId}/approve`, { method: 'POST' }),
   runReconciliation: (companyId: string, fy: string) =>
     reqJSON<{ findings_opened: number; findings_closed: number; open_findings: ReconciliationFinding[]; liability_ledger: LiabilityLedgerRow[] }>(
       `/api/v1/companies/${companyId}/reconciliations/run`,
