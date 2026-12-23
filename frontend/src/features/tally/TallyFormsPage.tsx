@@ -10,7 +10,18 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 
-const PREPARABLE_FORM_CODES = new Set(['GSTR_1', 'GSTR_3B', 'PMT_06', 'TDS_RES_Q', 'TDS_SAL_Q', 'TDS_NRI_Q', 'TCS_Q', 'EPF_ECR', 'ESIC_RETURN']);
+const PREPARABLE_FORM_CODES = new Set([
+  'GSTR_1',
+  'GSTR_3B',
+  'PMT_06',
+  'TDS_RES_Q',
+  'TDS_SAL_Q',
+  'TDS_NRI_Q',
+  'TCS_Q',
+  'EPF_ECR',
+  'ESIC_CONTRIB',
+  'ESIC_RETURN',
+]);
 
 export function TallyFormsPage() {
   const { session, financialYear } = useAuth();
@@ -287,6 +298,7 @@ export function TallyFormsPage() {
                   <option value="form_26_3cd">Form 26 / 3CD Tax Audit (JSON or PDF)</option>
                   <option value="form_66_29b">Form 66 / 29B MAT Report (JSON or PDF)</option>
                   <option value="itr_6">ITR-6 Annual Return (JSON or PDF)</option>
+                  <option value="salary_register">Monthly Salary Register (Excel .xlsx)</option>
                 </select>
               </div>
               <div>
@@ -298,7 +310,7 @@ export function TallyFormsPage() {
                 Upload &amp; Parse File
                 <input
                   type="file"
-                  accept=".json,.pdf"
+                  accept=".json,.pdf,.xlsx"
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];

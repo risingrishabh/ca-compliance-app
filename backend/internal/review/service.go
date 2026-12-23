@@ -125,16 +125,19 @@ func NewService(pool *pgxpool.Pool, tallySvc *tally.Service, auditLogger *audit.
 	}
 }
 
-// GetClientOverview recomputes fresh risk scores for accessible clients and returns them sorted by risk_score DESC.
+// GetClientOverview refreshes missing or stale (>30s) risk scores for accessible clients
+// and returns them sorted by risk_score DESC without N+1 write storms on warm dashboards.
 func (s *Service) GetClientOverview(ctx context.Context, fy string, actor auth.Principal) ([]RiskSummary, error) {
 	query := `
 		SELECT c.id
 		FROM companies c
+		LEFT JOIN company_risk_scores rs ON rs.company_id = c.id AND rs.financial_year = $1
 		WHERE c.is_active = TRUE
+		  AND (rs.company_id IS NULL OR rs.computed_at < NOW() - INTERVAL '30 seconds')
 	`
-	args := []any{}
+	args := []any{fy}
 	if actor.Role == auth.RoleTrainee {
-		query += ` AND c.assigned_trainee_id = $1`
+		query += ` AND c.assigned_trainee_id = $2`
 		args = append(args, actor.UserID)
 	}
 	idRows, err := s.pool.Query(ctx, query, args...)
@@ -677,6 +680,15 @@ func propagateEditToDownstreamTx(ctx context.Context, tx pgx.Tx, companyID uuid.
 		_ = tx.QueryRow(ctx, `SELECT COALESCE(value_paise, 0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key = 'GSTR1.total_turnover'`, upstreamFormID).Scan(&newGSTR1Turnover)
 		_ = tx.QueryRow(ctx, `SELECT COALESCE(value_paise, 0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key = 'GSTR1.total_tax'`, upstreamFormID).Scan(&newGSTR1Tax)
 	}
+	// If TDS_CHALLAN was edited, read its updated deposited amount to propagate into quarterly TDS forms
+	var newTDSChallan int64
+	if upstreamCode == "TDS_CHALLAN" {
+		_ = tx.QueryRow(ctx, `
+			SELECT COALESCE(value_paise, 0) FROM prepared_form_fields
+			WHERE prepared_form_id = $1 AND field_key IN ('TDS.total_deposited', 'TDS.challan_amount', 'TDS.total_tds_deducted')
+			ORDER BY field_key LIMIT 1
+		`, upstreamFormID).Scan(&newTDSChallan)
+	}
 
 	reason := fmt.Sprintf("Upstream %s (%s) was edited and approved by CA; downstream figures recalculated and require re-review.", upstreamCode, periodKey)
 	rows, err := tx.Query(ctx, `
@@ -754,6 +766,13 @@ func propagateEditToDownstreamTx(ctx context.Context, tx pgx.Tx, companyID uuid.
 					WHERE prepared_form_id = $2 AND field_key = 'GSTR9.4.total_turnover'
 				`, annualTurnover, r.id)
 			}
+		}
+		if upstreamCode == "TDS_CHALLAN" && (r.formCode == "TDS_RES_Q" || r.formCode == "TDS_SAL_Q" || r.formCode == "TDS_NRI_Q") && newTDSChallan > 0 {
+			_, _ = tx.Exec(ctx, `
+				UPDATE prepared_form_fields
+				SET previous_value_paise = value_paise, value_paise = $1
+				WHERE prepared_form_id = $2 AND field_key IN ('TDS.total_tds_deducted', 'TDS.challan_credited')
+			`, newTDSChallan, r.id)
 		}
 		_, _ = tx.Exec(ctx, `
 			INSERT INTO review_queue_items (company_id, financial_year, item_type, reference_id, severity, title, status)

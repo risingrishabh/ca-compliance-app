@@ -30,6 +30,7 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/storage"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/tally"
+	"github.com/riverqueue/river"
 )
 
 type serverProgram struct {
@@ -143,11 +144,23 @@ func runServer(ctx context.Context, logger *slog.Logger) error {
 		Pool:       pool,
 		Onboarding: onboardingSvc,
 		Notifier:   notifier,
+		LLMGW:      llmGW,
 		Logger:     logger,
 	})
 	if err != nil {
 		return err
 	}
+	tallySvc.SetDeferredLLMHook(func(hCtx context.Context, task tally.DeferredLLMTask) error {
+		_, insertErr := riverClient.Insert(hCtx, jobs.DeferredLLMClassificationArgs{
+			CompanyID:   task.CompanyID,
+			LedgerID:    task.LedgerID,
+			FY:          task.FY,
+			CompanyName: task.CompanyName,
+			LedgerName:  task.LedgerName,
+			ParentGroup: task.ParentGroup,
+		}, &river.InsertOpts{Queue: jobs.QueueLLM, MaxAttempts: 25})
+		return insertErr
+	})
 	if err := riverClient.Start(ctx); err != nil {
 		return err
 	}

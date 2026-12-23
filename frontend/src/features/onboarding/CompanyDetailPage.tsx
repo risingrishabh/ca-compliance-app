@@ -27,6 +27,9 @@ export function CompanyDetailPage() {
     tan: string;
     email: string;
     phone: string;
+    udyam_number: string;
+    iec_code: string;
+    dpiit_number: string;
     accounting_software: CompanyProfile['accounting_software'];
     books_maintained_upto: string;
   }>({
@@ -36,6 +39,9 @@ export function CompanyDetailPage() {
     tan: '',
     email: '',
     phone: '',
+    udyam_number: '',
+    iec_code: '',
+    dpiit_number: '',
     accounting_software: 'tally',
     books_maintained_upto: '',
   });
@@ -88,6 +94,9 @@ export function CompanyDetailPage() {
       tan: company.tan ?? '',
       email: company.email ?? '',
       phone: company.phone ?? '',
+      udyam_number: company.udyam_number ?? '',
+      iec_code: company.iec_code ?? '',
+      dpiit_number: company.dpiit_number ?? '',
       accounting_software: company.accounting_software ?? 'tally',
       books_maintained_upto: (company.books_maintained_upto ?? '').slice(0, 10),
     });
@@ -107,6 +116,9 @@ export function CompanyDetailPage() {
         tan: editDraft.tan.trim(),
         email: editDraft.email.trim(),
         phone: editDraft.phone.trim(),
+        udyam_number: editDraft.udyam_number.trim(),
+        iec_code: editDraft.iec_code.trim(),
+        dpiit_number: editDraft.dpiit_number.trim(),
         accounting_software: editDraft.accounting_software,
         books_maintained_upto: editDraft.books_maintained_upto,
       });
@@ -233,6 +245,30 @@ export function CompanyDetailPage() {
                 <Input
                   value={editDraft.phone}
                   onChange={(e) => setEditDraft((d) => ({ ...d, phone: e.target.value }))}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">Udyam Registration No</span>
+                <Input
+                  value={editDraft.udyam_number}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, udyam_number: e.target.value.toUpperCase() }))}
+                  placeholder="UDYAM-MH-01-0001234"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">IEC Code</span>
+                <Input
+                  value={editDraft.iec_code}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, iec_code: e.target.value.toUpperCase() }))}
+                  placeholder="AAACN1234A"
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-xs font-medium text-slate-700">DPIIT Recognition No</span>
+                <Input
+                  value={editDraft.dpiit_number}
+                  onChange={(e) => setEditDraft((d) => ({ ...d, dpiit_number: e.target.value.toUpperCase() }))}
+                  placeholder="DIPP12345"
                 />
               </label>
               <label className="space-y-1">

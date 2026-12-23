@@ -305,6 +305,22 @@ func (s *Service) PreviewEditImpact(ctx context.Context, itemID uuid.UUID, edite
 							})
 						}
 					}
+					if formCode == "TDS_CHALLAN" && (imp.FormCode == "TDS_RES_Q" || imp.FormCode == "TDS_SAL_Q" || imp.FormCode == "TDS_NRI_Q") {
+						newTDS := simVals["TDS.total_deposited"]
+						if newTDS == 0 {
+							newTDS = simVals["TDS.challan_amount"]
+						}
+						if newTDS == 0 {
+							newTDS = simVals["TDS.total_tds_deducted"]
+						}
+						var oldTDS int64
+						_ = s.pool.QueryRow(ctx, `SELECT COALESCE(value_paise,0) FROM prepared_form_fields WHERE prepared_form_id = $1 AND field_key IN ('TDS.total_tds_deducted','TDS.challan_credited') ORDER BY field_key LIMIT 1`, imp.PreparedFormID).Scan(&oldTDS)
+						if newTDS > 0 && newTDS != oldTDS {
+							imp.RecalcCells = append(imp.RecalcCells, EditPreviewCell{
+								FieldKey: "TDS.total_tds_deducted", Label: "Quarterly TDS Credited / Deducted", OldValuePaise: oldTDS, NewValuePaise: newTDS,
+							})
+						}
+					}
 					impacts = append(impacts, imp)
 				}
 			}

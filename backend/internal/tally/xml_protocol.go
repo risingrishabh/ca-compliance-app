@@ -414,3 +414,159 @@ func escapeXML(s string) string {
 	_ = xml.EscapeText(&b, []byte(s))
 	return b.String()
 }
+
+// ParsedStockItem captures TallyPrime stock master summary (Spec 2.2).
+type ParsedStockItem struct {
+	Name              string `json:"name"`
+	ParentGroup       string `json:"parent_group"`
+	HSNCode           string `json:"hsn_code,omitempty"`
+	BaseUnit          string `json:"base_unit,omitempty"`
+	ClosingQty        string `json:"closing_qty,omitempty"`
+	ClosingValuePaise int64  `json:"closing_value_paise"`
+}
+
+// ParsedOutstandingBill captures TallyPrime bills receivable/payable aging (Spec 2.2 & MSME-1 45-day check).
+type ParsedOutstandingBill struct {
+	BillName            string `json:"bill_name"`
+	PartyName           string `json:"party_name"`
+	BillDate            string `json:"bill_date"`
+	DueDate             string `json:"due_date,omitempty"`
+	PendingPaise        int64  `json:"pending_paise"`
+	IsPayable           bool   `json:"is_payable"`
+	AgeDays             int    `json:"age_days"`
+	OverdueBeyond45Days bool   `json:"overdue_beyond_45_days"`
+}
+
+func BuildStockItemsPullXML(tallyCompanyName string) []byte {
+	return []byte(fmt.Sprintf(`<ENVELOPE>
+  <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>List of Stock Items</ID></HEADER>
+  <BODY>
+    <DESC>
+      <STATICVARIABLES>
+        <SVCURRENTCOMPANY>%s</SVCURRENTCOMPANY>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+      </STATICVARIABLES>
+    </DESC>
+  </BODY>
+</ENVELOPE>`, escapeXML(tallyCompanyName)))
+}
+
+func BuildOutstandingBillsPullXML(tallyCompanyName string) []byte {
+	return []byte(fmt.Sprintf(`<ENVELOPE>
+  <HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>Bills Payable</ID></HEADER>
+  <BODY>
+    <DESC>
+      <STATICVARIABLES>
+        <SVCURRENTCOMPANY>%s</SVCURRENTCOMPANY>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+      </STATICVARIABLES>
+    </DESC>
+  </BODY>
+</ENVELOPE>`, escapeXML(tallyCompanyName)))
+}
+
+type xmlStockEnvelope struct {
+	Items []struct {
+		Name         string `xml:"NAME,attr"`
+		Parent       string `xml:"PARENT"`
+		HSNCode      string `xml:"HSNCODE"`
+		BaseUnits    string `xml:"BASEUNITS"`
+		ClosingQty   string `xml:"CLOSINGBALANCE"`
+		ClosingValue string `xml:"CLOSINGVALUE"`
+	} `xml:"BODY>DATA>COLLECTION>STOCKITEM"`
+}
+
+func ParseStockItemsXML(raw []byte) ([]ParsedStockItem, error) {
+	var env xmlStockEnvelope
+	if err := xml.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("parse stock items xml: %w", err)
+	}
+	out := make([]ParsedStockItem, 0, len(env.Items))
+	for _, it := range env.Items {
+		valPaise, _ := ParseAmountToPaise(it.ClosingValue)
+		if valPaise < 0 {
+			valPaise = -valPaise
+		}
+		out = append(out, ParsedStockItem{
+			Name:              strings.TrimSpace(it.Name),
+			ParentGroup:       strings.TrimSpace(it.Parent),
+			HSNCode:           strings.TrimSpace(it.HSNCode),
+			BaseUnit:          strings.TrimSpace(it.BaseUnits),
+			ClosingQty:        strings.TrimSpace(it.ClosingQty),
+			ClosingValuePaise: valPaise,
+		})
+	}
+	return out, nil
+}
+
+type xmlBillsEnvelope struct {
+	Bills []struct {
+		BillRef   string `xml:"BILLREF"`
+		PartyName string `xml:"BILLPARTY"`
+		BillDate  string `xml:"BILLDATE"`
+		DueDate   string `xml:"BILLDUE"`
+		Closing   string `xml:"BILLCL"`
+	} `xml:"BODY>DATA>COLLECTION>BILL"`
+	FlatRefs   []string `xml:"BILLFIXED>BILLREF"`
+	FlatParty  []string `xml:"BILLFIXED>BILLPARTY"`
+	FlatDates  []string `xml:"BILLFIXED>BILLDATE"`
+	FlatDues   []string `xml:"BILLDUE"`
+	FlatClosed []string `xml:"BILLCL"`
+}
+
+func ParseOutstandingBillsXML(raw []byte, asOf time.Time) ([]ParsedOutstandingBill, error) {
+	if asOf.IsZero() {
+		asOf = time.Now().UTC()
+	}
+	var env xmlBillsEnvelope
+	if err := xml.Unmarshal(raw, &env); err != nil {
+		return nil, fmt.Errorf("parse outstanding bills xml: %w", err)
+	}
+	appendBill := func(out *[]ParsedOutstandingBill, ref, party, dtStr, dueStr, amtStr string) {
+		paise, _ := ParseAmountToPaise(amtStr)
+		isPayable := paise >= 0
+		if paise < 0 {
+			paise = -paise
+		}
+		ageDays := 0
+		if dt, err := parseTallyDate(dtStr); err == nil {
+			ageDays = int(asOf.Sub(dt).Hours() / 24)
+			if ageDays < 0 {
+				ageDays = 0
+			}
+		}
+		*out = append(*out, ParsedOutstandingBill{
+			BillName:            strings.TrimSpace(ref),
+			PartyName:           strings.TrimSpace(party),
+			BillDate:            strings.TrimSpace(dtStr),
+			DueDate:             strings.TrimSpace(dueStr),
+			PendingPaise:        paise,
+			IsPayable:           isPayable,
+			AgeDays:             ageDays,
+			OverdueBeyond45Days: isPayable && ageDays > 45 && paise > 0,
+		})
+	}
+
+	var out []ParsedOutstandingBill
+	for _, b := range env.Bills {
+		appendBill(&out, b.BillRef, b.PartyName, b.BillDate, b.DueDate, b.Closing)
+	}
+	for i := range env.FlatRefs {
+		party, dtStr, dueStr, amtStr := "", "", "", ""
+		if i < len(env.FlatParty) {
+			party = env.FlatParty[i]
+		}
+		if i < len(env.FlatDates) {
+			dtStr = env.FlatDates[i]
+		}
+		if i < len(env.FlatDues) {
+			dueStr = env.FlatDues[i]
+		}
+		if i < len(env.FlatClosed) {
+			amtStr = env.FlatClosed[i]
+		}
+		appendBill(&out, env.FlatRefs[i], party, dtStr, dueStr, amtStr)
+	}
+	return out, nil
+}
+

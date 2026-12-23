@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/notify"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
 	"github.com/riverqueue/river"
@@ -160,10 +162,73 @@ func (w *RefreshReportingViewsWorker) Work(ctx context.Context, _ *river.Job[Ref
 	return nil
 }
 
+// DeferredLLMClassificationArgs queues masked Tally ledger classification for automatic retry
+// when the offline Windows PC temporarily lacks internet connectivity (plan.md Data Rule).
+type DeferredLLMClassificationArgs struct {
+	CompanyID   uuid.UUID `json:"company_id"`
+	LedgerID    uuid.UUID `json:"ledger_id"`
+	FY          string    `json:"financial_year"`
+	CompanyName string    `json:"company_name"`
+	LedgerName  string    `json:"ledger_name"`
+	ParentGroup string    `json:"parent_group"`
+}
+
+func (DeferredLLMClassificationArgs) Kind() string { return "deferred_llm_classification" }
+
+type DeferredLLMClassificationWorker struct {
+	river.WorkerDefaults[DeferredLLMClassificationArgs]
+	Pool   *pgxpool.Pool
+	LLMGW  *llm.SafeGateway
+	Logger *slog.Logger
+}
+
+func (w *DeferredLLMClassificationWorker) Work(ctx context.Context, job *river.Job[DeferredLLMClassificationArgs]) error {
+	if w.Pool == nil || w.LLMGW == nil {
+		return nil
+	}
+	a := job.Args
+	resp, _, err := w.LLMGW.CompleteMaskedJSON(
+		ctx,
+		"Map this Tally ledger name and group to a canonical Indian accounting tag in JSON: {canonical_field, confidence}",
+		fmt.Sprintf("Ledger: %s | Parent Group: %s", a.LedgerName, a.ParentGroup),
+		llm.EntityDictionary{CompanyNames: []string{a.CompanyName}},
+	)
+	if err != nil {
+		// Returning the error causes River to schedule automatic exponential backoff retry until internet returns.
+		return fmt.Errorf("deferred masked LLM unreachable (will retry): %w", err)
+	}
+	var parsed struct {
+		CanonicalField string  `json:"canonical_field"`
+		Confidence     float64 `json:"confidence"`
+	}
+	if err := json.Unmarshal(resp.RawJSON, &parsed); err != nil || parsed.CanonicalField == "" {
+		return nil
+	}
+
+	_, _ = w.Pool.Exec(ctx, `
+		UPDATE tally_ledgers SET canonical_tag = $1, updated_at = NOW() WHERE id = $2
+	`, parsed.CanonicalField, a.LedgerID)
+
+	if parsed.Confidence < 0.85 {
+		_, _ = w.Pool.Exec(ctx, `
+			INSERT INTO review_queue_items (company_id, financial_year, item_type, reference_id, severity, title, status)
+			VALUES ($1,$2,'label_mapping_confirmation',$3,'medium',$4,'open')
+		`, a.CompanyID, a.FY, a.LedgerID, fmt.Sprintf("Confirm Tally ledger mapping: %s -> %s", a.LedgerName, parsed.CanonicalField))
+	}
+	if w.Logger != nil {
+		w.Logger.Info("completed deferred masked LLM ledger classification",
+			slog.String("ledger_id", a.LedgerID.String()),
+			slog.String("canonical_tag", parsed.CanonicalField),
+		)
+	}
+	return nil
+}
+
 type ClientDeps struct {
 	Pool       *pgxpool.Pool
 	Onboarding *onboarding.Service
 	Notifier   notify.Notifier
+	LLMGW      *llm.SafeGateway
 	Logger     *slog.Logger
 }
 
@@ -177,6 +242,11 @@ func NewClient(deps ClientDeps) (*river.Client[pgx.Tx], error) {
 		Logger:     deps.Logger,
 	})
 	river.AddWorker(workers, &RefreshReportingViewsWorker{Pool: deps.Pool, Logger: deps.Logger})
+	river.AddWorker(workers, &DeferredLLMClassificationWorker{
+		Pool:   deps.Pool,
+		LLMGW:  deps.LLMGW,
+		Logger: deps.Logger,
+	})
 
 	periodicJobs := []*river.PeriodicJob{
 		river.NewPeriodicJob(

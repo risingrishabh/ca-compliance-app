@@ -37,7 +37,7 @@ jobs:
       - name: Build Tauri 2 Windows Installer
         working-directory: desktop
         run: |
-          npm ci
+          npm install
           npx tauri build
 
       - name: Upload Windows Release Artifacts

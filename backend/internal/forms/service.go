@@ -82,6 +82,32 @@ func (s *Service) IngestExternalRecords(
 		}
 	case "form_26_3cd", "form_66_29b", "itr_6":
 		records, err = ParseAnnualReturnDocument(ctx, rawBytes, sourceType, periodKey)
+	case "salary_register":
+		salaryRows, parseErr := ParseSalaryRegisterExcel(rawBytes)
+		if parseErr != nil {
+			err = parseErr
+		} else {
+			records = make([]ExternalRecord, 0, len(salaryRows))
+			for _, sr := range salaryRows {
+				records = append(records, ExternalRecord{
+					SourceType:        "salary_register",
+					PeriodKey:         periodKey,
+					ScopeKey:          "COMPANY",
+					InvoiceNumber:     sr.UAN,
+					TaxableValuePaise: sr.GrossWagePaise,
+					TaxAmountPaise:    sr.EPFWagePaise,
+					Payload: map[string]any{
+						"uan":              sr.UAN,
+						"esic_ip_number":   sr.ESICIPNumber,
+						"employee_name":    sr.EmployeeName,
+						"gross_wage_paise": sr.GrossWagePaise,
+						"epf_wage_paise":   sr.EPFWagePaise,
+						"days_worked":      sr.DaysWorked,
+						"ncp_days":         sr.NCPDays,
+					},
+				})
+			}
+		}
 	default:
 		return 0, fmt.Errorf("unsupported external source_type %q", sourceType)
 	}
@@ -198,6 +224,9 @@ func (s *Service) PrepareForm(ctx context.Context, actor auth.Principal, obligat
 	case "EPF_ECR":
 		rows := payrollOverride
 		if len(rows) == 0 {
+			rows, _ = s.loadPayrollFromSalaryRegister(ctx, companyID, fy, periodKey)
+		}
+		if len(rows) == 0 {
 			rows, err = s.loadPayrollFromTally(ctx, companyID, fy, pStart, pEnd)
 			if err != nil {
 				return PreparedFormDetail{}, err
@@ -207,8 +236,11 @@ func (s *Service) PrepareForm(ctx context.Context, actor auth.Principal, obligat
 		if err != nil {
 			return PreparedFormDetail{}, err
 		}
-	case "ESIC_RETURN":
+	case "ESIC_CONTRIB", "ESIC_RETURN":
 		rows := payrollOverride
+		if len(rows) == 0 {
+			rows, _ = s.loadPayrollFromSalaryRegister(ctx, companyID, fy, periodKey)
+		}
 		if len(rows) == 0 {
 			rows, err = s.loadPayrollFromTally(ctx, companyID, fy, pStart, pEnd)
 			if err != nil {
@@ -570,3 +602,30 @@ func (s *Service) loadPayrollFromTally(ctx context.Context, companyID uuid.UUID,
 	}
 	return out, rows.Err()
 }
+
+func (s *Service) loadPayrollFromSalaryRegister(ctx context.Context, companyID uuid.UUID, fy, periodKey string) ([]SalaryRow, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT payload_jsonb
+		FROM external_filing_records
+		WHERE company_id = $1 AND financial_year = $2 AND source_type = 'salary_register' AND period_key = $3
+		ORDER BY id
+	`, companyID, fy, periodKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []SalaryRow
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var sr SalaryRow
+		if err := json.Unmarshal(raw, &sr); err == nil && sr.GrossWagePaise > 0 {
+			out = append(out, sr)
+		}
+	}
+	return out, rows.Err()
+}
+

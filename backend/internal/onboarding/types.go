@@ -145,10 +145,11 @@ type Answers struct {
 	LWFStates      []string `json:"lwf_states"`
 
 	// Section H — History
-	FiledForms      []FiledFormHistory `json:"filed_forms,omitempty"`
-	PreviousCA      string             `json:"previous_ca,omitempty"`
-	OpenNotices     bool               `json:"open_notices"`
-	KnownUnpaidDues bool               `json:"known_unpaid_dues"`
+	FiledForms       []FiledFormHistory `json:"filed_forms,omitempty"`
+	PreviousCA       string             `json:"previous_ca,omitempty"`
+	PreviousSoftware string             `json:"previous_software,omitempty"`
+	OpenNotices      bool               `json:"open_notices"`
+	KnownUnpaidDues  bool               `json:"known_unpaid_dues"`
 }
 
 type FormDefinition struct {

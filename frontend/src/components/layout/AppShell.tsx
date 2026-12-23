@@ -30,6 +30,20 @@ const navItems = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { session, financialYear, setFinancialYear, logout } = useAuth();
   const sseStatus = useEventStream(Boolean(session));
+  const [lanHint, setLanHint] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const tauri = (window as unknown as { __TAURI_INTERNALS__?: { invoke?: (cmd: string) => Promise<string> } })
+      .__TAURI_INTERNALS__;
+    if (tauri?.invoke) {
+      void tauri
+        .invoke('get_lan_hint')
+        .then((url) => {
+          if (typeof url === 'string' && url) setLanHint(url);
+        })
+        .catch(() => {});
+    }
+  }, []);
 
   if (!session) return null;
 
@@ -79,6 +93,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span>LLM Engine</span>
             <span className="font-medium text-slate-200 uppercase">{session.llm_provider}</span>
           </div>
+          {lanHint && (
+            <div className="pt-1 border-t border-slate-800">
+              <div className="text-[10px] uppercase text-slate-500">Office LAN URL</div>
+              <div className="font-mono text-[11px] text-indigo-300 truncate" title={lanHint}>
+                {lanHint}
+              </div>
+            </div>
+          )}
         </div>
       </aside>
 

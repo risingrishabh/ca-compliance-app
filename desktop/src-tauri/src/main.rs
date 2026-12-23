@@ -2,6 +2,7 @@
 
 use std::net::{TcpStream, UdpSocket};
 use std::time::Duration;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_shell::ShellExt;
 
 fn detect_lan_ipv4() -> Option<String> {
@@ -36,11 +37,25 @@ fn check_server_health() -> bool {
     is_local_server_listening()
 }
 
+#[tauri::command]
+fn send_desktop_notification(app: tauri::AppHandle, title: String, body: String) -> Result<(), String> {
+    app.notification()
+        .builder()
+        .title(&title)
+        .body(&body)
+        .show()
+        .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![get_lan_hint, check_server_health])
+        .invoke_handler(tauri::generate_handler![
+            get_lan_hint,
+            check_server_health,
+            send_desktop_notification
+        ])
         .setup(|app| {
             // In production Windows builds, spawn the embedded Go server sidecar
             // only if the Windows service (CAComplianceServer) is not already listening on :8080.

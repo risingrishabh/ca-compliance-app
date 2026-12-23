@@ -163,3 +163,38 @@ func TestParseAnnualReturnDocumentJSON(t *testing.T) {
 		t.Fatalf("unexpected annual record: %+v", recs)
 	}
 }
+
+func TestParseSalaryRegisterExcelToEPFAndESIC(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	sheet := f.GetSheetName(0)
+	_ = f.SetSheetRow(sheet, "A1", &[]any{"UAN", "Employee Name", "Gross Wage", "EPF Wage", "NCP Days", "ESIC IP"})
+	_ = f.SetSheetRow(sheet, "A2", &[]any{"100999001234", "Asha Verma", "18000.00", "15000.00", "0", "3112345678"})
+	_ = f.SetSheetRow(sheet, "A3", &[]any{"100999005678", "Vikram Rao", "45000.00", "15000.00", "1", ""})
+
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		t.Fatalf("write xlsx buffer: %v", err)
+	}
+
+	rows, err := ParseSalaryRegisterExcel(buf.Bytes())
+	if err != nil {
+		t.Fatalf("ParseSalaryRegisterExcel failed: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 salary rows, got %d", len(rows))
+	}
+	if rows[0].GrossWagePaise != 1_800_000 || rows[0].EPFWagePaise != 1_500_000 {
+		t.Fatalf("unexpected row 0: %+v", rows[0])
+	}
+
+	ecr, err := BuildEPFECR("2026-04", rows)
+	if err != nil || len(ecr.ArtifactBytes) == 0 {
+		t.Fatalf("BuildEPFECR from parsed excel failed: %v", err)
+	}
+	esic, err := BuildESICExcel("2026-04", rows)
+	if err != nil || len(esic.ArtifactBytes) == 0 {
+		t.Fatalf("BuildESICExcel from parsed excel failed: %v", err)
+	}
+}
+

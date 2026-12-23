@@ -51,6 +51,13 @@ export interface FiledFormHistory {
   acknowledgement_number: string;
 }
 
+export interface LabourRegInput {
+  registration_type: 'pf' | 'esic' | 'pt' | 'lwf';
+  state_code: string;
+  registration_number: string;
+  effective_from?: string;
+}
+
 export interface CompanyProfile {
   id?: string;
   legal_name: string;
@@ -64,10 +71,14 @@ export interface CompanyProfile {
   registered_state_code: string;
   email: string;
   phone: string;
+  udyam_number?: string;
+  iec_code?: string;
+  dpiit_number?: string;
   accounting_software: 'tally' | 'other' | 'none';
   books_maintained_upto: string;
   onboarding_date: string;
   gstins: GSTINInput[];
+  labour_registrations?: LabourRegInput[];
   directors: DirectorInput[];
   auditors?: AuditorInput[];
 }
@@ -118,6 +129,10 @@ export interface OnboardingAnswers {
   pt_states: string[];
   lwf_states: string[];
   filed_forms?: FiledFormHistory[];
+  previous_ca?: string;
+  previous_software?: string;
+  open_notices?: boolean;
+  known_unpaid_dues?: boolean;
 }
 
 export interface ApplicableForm {

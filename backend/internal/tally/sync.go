@@ -46,6 +46,19 @@ type SyncSummary struct {
 // PostPushHook lets Spec 2 reconciliation run automatically after a verified Tally push.
 type PostPushHook func(ctx context.Context, companyID uuid.UUID, fy string) error
 
+// DeferredLLMTask carries a masked ledger label classification request queued when offline.
+type DeferredLLMTask struct {
+	CompanyID   uuid.UUID
+	LedgerID    uuid.UUID
+	FY          string
+	CompanyName string
+	LedgerName  string
+	ParentGroup string
+}
+
+// DeferredLLMHook enqueues a River job when the cloud LLM is temporarily unreachable (offline mode).
+type DeferredLLMHook func(ctx context.Context, task DeferredLLMTask) error
+
 type Service struct {
 	pool         *pgxpool.Pool
 	transport    Transport
@@ -53,6 +66,7 @@ type Service struct {
 	audit        *audit.Logger
 	sse          *sse.Broker
 	postPushHook PostPushHook
+	deferredLLM  DeferredLLMHook
 }
 
 func NewService(pool *pgxpool.Pool, transport Transport, llmGW *llm.SafeGateway, auditLogger *audit.Logger, broker *sse.Broker) *Service {
@@ -79,6 +93,10 @@ func resolveTargetURL(conn ConnectionConfig, jobType string) string {
 
 func (s *Service) SetPostPushHook(fn PostPushHook) {
 	s.postPushHook = fn
+}
+
+func (s *Service) SetDeferredLLMHook(fn DeferredLLMHook) {
+	s.deferredLLM = fn
 }
 
 func (s *Service) ConfigureConnection(ctx context.Context, cfg ConnectionConfig) (ConnectionConfig, error) {
@@ -205,10 +223,36 @@ func (s *Service) SyncCompany(ctx context.Context, actor *auth.Principal, compan
 		return SyncSummary{}, err
 	}
 
-	// 3. Recompute & persist Trial Balance snapshot for the FY
+	// 3. Recompute & persist Trial Balance & Balance Sheet snapshots for the FY
 	if err := s.refreshTrialBalanceSnapshot(ctx, companyID, fy); err != nil {
 		s.markSyncFailed(ctx, runID, err.Error())
 		return SyncSummary{}, err
+	}
+
+	// 4. Best-effort pull of Stock Items and Outstanding Bills (MSME-1 >45-day aging) on direct LAN full sync
+	if syncType == "full" && conn.Mode == "direct_lan" {
+		if _, sBody, err := s.transport.SendXML(ctx, conn.TallyHostURL, BuildStockItemsPullXML(conn.TallyCompanyName)); err == nil {
+			if items, pErr := ParseStockItemsXML(sBody); pErr == nil && len(items) > 0 {
+				raw, _ := json.Marshal(items)
+				_, _ = s.pool.Exec(ctx, `
+					INSERT INTO tally_financial_snapshots (company_id, financial_year, period_key, snapshot_type, lines_jsonb)
+					VALUES ($1,$2,$3,'stock_summary',$4)
+					ON CONFLICT (company_id, financial_year, period_key, snapshot_type)
+					DO UPDATE SET lines_jsonb = EXCLUDED.lines_jsonb, captured_at = NOW()
+				`, companyID, fy, "FY"+fy, raw)
+			}
+		}
+		if _, bBody, err := s.transport.SendXML(ctx, conn.TallyHostURL, BuildOutstandingBillsPullXML(conn.TallyCompanyName)); err == nil {
+			if bills, pErr := ParseOutstandingBillsXML(bBody, time.Now().UTC()); pErr == nil && len(bills) > 0 {
+				raw, _ := json.Marshal(bills)
+				_, _ = s.pool.Exec(ctx, `
+					INSERT INTO tally_financial_snapshots (company_id, financial_year, period_key, snapshot_type, lines_jsonb)
+					VALUES ($1,$2,$3,'outstanding_bills',$4)
+					ON CONFLICT (company_id, financial_year, period_key, snapshot_type)
+					DO UPDATE SET lines_jsonb = EXCLUDED.lines_jsonb, captured_at = NOW()
+				`, companyID, fy, "FY"+fy, raw)
+			}
+		}
 	}
 
 	_, _ = s.pool.Exec(ctx, `
@@ -244,7 +288,7 @@ func (s *Service) SyncCompany(ctx context.Context, actor *auth.Principal, compan
 
 func (s *Service) upsertLedgers(ctx context.Context, companyID uuid.UUID, fy, companyName string, ledgers []ParsedLedger) error {
 	for _, l := range ledgers {
-		tag, needsConfirm := s.resolveLedgerCanonicalTag(ctx, companyID, companyName, l.Name, l.ParentGroup)
+		tag, needsConfirm, llmDeferred := s.resolveLedgerCanonicalTag(ctx, companyID, companyName, l.Name, l.ParentGroup)
 		var ledgerID uuid.UUID
 		err := s.pool.QueryRow(ctx, `
 			INSERT INTO tally_ledgers (company_id, tally_guid, name, parent_group, canonical_tag, gstin, pan, tax_type, opening_bal_paise, updated_at)
@@ -261,6 +305,16 @@ func (s *Service) upsertLedgers(ctx context.Context, companyID uuid.UUID, fy, co
 		if err != nil {
 			return fmt.Errorf("upsert ledger %s: %w", l.Name, err)
 		}
+		if llmDeferred && s.deferredLLM != nil {
+			_ = s.deferredLLM(ctx, DeferredLLMTask{
+				CompanyID:   companyID,
+				LedgerID:    ledgerID,
+				FY:          fy,
+				CompanyName: companyName,
+				LedgerName:  l.Name,
+				ParentGroup: l.ParentGroup,
+			})
+		}
 		if needsConfirm {
 			_, _ = s.pool.Exec(ctx, `
 				INSERT INTO review_queue_items (company_id, financial_year, item_type, reference_id, severity, title, status)
@@ -274,8 +328,9 @@ func (s *Service) upsertLedgers(ctx context.Context, companyID uuid.UUID, fy, co
 // resolveLedgerCanonicalTag follows Spec 2.2:
 // 1. Exact alias lookup (company-specific, then global)
 // 2. Fuzzy PostgreSQL pg_trgm similarity >= 0.75
-// 3. Masked LLM classification via SafeGateway (confidence < 0.85 flags human confirmation)
-func (s *Service) resolveLedgerCanonicalTag(ctx context.Context, companyID uuid.UUID, companyName, ledgerName, parentGroup string) (string, bool) {
+// 3. Masked LLM classification via SafeGateway (confidence < 0.85 flags human confirmation;
+//    if offline / unreachable, returns llmDeferred=true so River queues it without blocking sync).
+func (s *Service) resolveLedgerCanonicalTag(ctx context.Context, companyID uuid.UUID, companyName, ledgerName, parentGroup string) (string, bool, bool) {
 	// 1. Exact alias
 	var canonical string
 	err := s.pool.QueryRow(ctx, `
@@ -284,7 +339,7 @@ func (s *Service) resolveLedgerCanonicalTag(ctx context.Context, companyID uuid.
 		ORDER BY company_id NULLS LAST LIMIT 1
 	`, companyID, ledgerName).Scan(&canonical)
 	if err == nil && canonical != "" {
-		return canonical, false
+		return canonical, false, false
 	}
 
 	// 2. PostgreSQL pg_trgm fuzzy match
@@ -294,12 +349,12 @@ func (s *Service) resolveLedgerCanonicalTag(ctx context.Context, companyID uuid.
 		ORDER BY similarity(raw_label, $2) DESC LIMIT 1
 	`, companyID, ledgerName).Scan(&canonical)
 	if err == nil && canonical != "" {
-		return canonical, false
+		return canonical, false, false
 	}
 
 	// 3. Masked LLM classification (never leaks company/party/PAN/GSTIN/amounts)
 	if s.llmGW == nil {
-		return "", false
+		return "", false, false
 	}
 	resp, _, err := s.llmGW.CompleteMaskedJSON(
 		ctx,
@@ -308,16 +363,16 @@ func (s *Service) resolveLedgerCanonicalTag(ctx context.Context, companyID uuid.
 		llm.EntityDictionary{CompanyNames: []string{companyName}},
 	)
 	if err != nil {
-		return "", false
+		return "", false, true
 	}
 	var parsed struct {
 		CanonicalField string  `json:"canonical_field"`
 		Confidence     float64 `json:"confidence"`
 	}
 	if err := json.Unmarshal(resp.RawJSON, &parsed); err != nil || parsed.CanonicalField == "" {
-		return "", false
+		return "", false, false
 	}
-	return parsed.CanonicalField, parsed.Confidence < 0.85
+	return parsed.CanonicalField, parsed.Confidence < 0.85, false
 }
 
 func (s *Service) upsertVouchers(ctx context.Context, companyID uuid.UUID, fy string, prevMaxAlter int64, vouchers []ParsedVoucher) (int64, int, error) {

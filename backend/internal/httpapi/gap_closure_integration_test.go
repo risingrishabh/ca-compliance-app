@@ -13,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/audit"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/auth"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/config"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/db"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/db/sqlcgen"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/forms"
+	"github.com/risingrishabh/ca-compliance-app/backend/internal/jobs"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/llm"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/onboarding"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/reconcile"
@@ -27,6 +29,7 @@ import (
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/sse"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/storage"
 	"github.com/risingrishabh/ca-compliance-app/backend/internal/tally"
+	"github.com/riverqueue/river"
 )
 
 // TestGapClosureEndToEnd verifies all closed production gaps across Specs 1-4:
@@ -508,3 +511,141 @@ func TestGapClosureEndToEnd(t *testing.T) {
 		t.Fatalf("expected valid PDF header, got %q", string(pdfBuf))
 	}
 }
+
+func TestDualFYLabelsRegistrationsAndDeferredLLMWorker(t *testing.T) {
+	dbURL := os.Getenv("DATABASE_URL")
+	if dbURL == "" {
+		dbURL = "postgres://ca_app:ca_dev_password@127.0.0.1:5432/ca_compliance?sslmode=disable"
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, dbURL)
+	if err != nil {
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	defer pool.Close()
+
+	if err := db.MigrateUp(ctx, pool); err != nil {
+		t.Fatalf("migrate up: %v", err)
+	}
+
+	queries := sqlcgen.New(pool)
+	authSvc := auth.NewService(queries, time.Hour)
+	_ = authSvc.SeedDefaultUsers(ctx)
+	auditLogger := audit.NewLogger(queries)
+	broker := sse.NewBroker()
+	store, _ := storage.NewLocalEncryptedStore(t.TempDir(), bytes.Repeat([]byte{9}, 32))
+	llmProv, _ := llm.NewProvider(llm.ClientConfig{Provider: "mock"})
+	llmGW := llm.NewSafeGateway(llmProv)
+
+	onboardingSvc := onboarding.NewService(onboarding.NewRepository(pool), store, auditLogger, broker)
+	caLogin, err := authSvc.Login(ctx, "ca@firm.local", "PartnerCA@1234")
+	if err != nil {
+		t.Fatalf("login CA: %v", err)
+	}
+
+	uniq4 := fmt.Sprintf("%04d", (time.Now().UnixNano()/100)%10000)
+	pan := "AAACF" + uniq4 + "B"
+	comp, err := onboardingSvc.CreateCompany(ctx, caLogin.User, onboarding.CompanyProfile{
+		LegalName:           "DualFY Compliance Pvt Ltd " + uniq4,
+		TradeName:           "DualFY",
+		EntityType:          "pvt_ltd",
+		CIN:                 "U72900MH2021PTC77" + uniq4,
+		DateOfIncorporation: "2021-04-01",
+		PAN:                 pan,
+		TAN:                 "MUMF" + uniq4 + "2C",
+		RegisteredStateCode: "27",
+		Email:               "dual+" + uniq4 + "@example.in",
+		Phone:               "9820011223",
+		UdyamNumber:         "UDYAM-MH-01-000" + uniq4,
+		IECCode:             pan,
+		DPIITNumber:         "DIPP" + uniq4,
+		AccountingSoftware:  "tally",
+		OnboardingDate:      "2025-06-15",
+		LabourRegistrations: []onboarding.LabourRegInput{
+			{RegistrationType: "pf", StateCode: "27", RegistrationNumber: "MH/BAN/00" + uniq4, EffectiveFrom: "2021-04-01"},
+		},
+	}, "req-dual-fy")
+	if err != nil {
+		t.Fatalf("CreateCompany failed: %v", err)
+	}
+
+	// Verify extra registrations & labour registrations persisted
+	loaded, err := onboardingSvc.GetCompany(ctx, comp.ID)
+	if err != nil {
+		t.Fatalf("GetCompany failed: %v", err)
+	}
+	if loaded.UdyamNumber == "" || loaded.IECCode == "" || loaded.DPIITNumber == "" || len(loaded.LabourRegistrations) != 1 {
+		t.Fatalf("expected Udyam/IEC/DPIIT and 1 labour reg, got %+v", loaded)
+	}
+
+	ans := onboarding.Answers{
+		DeductsTDS:         true,
+		TDSPaymentTypes:    []string{"salary", "professionals"},
+		AboveTaxAuditLimit: true,
+		PreviousCA:         "M/s Mehta & Co",
+		PreviousSoftware:   "Tally ERP 9",
+		OpenNotices:        true,
+		KnownUnpaidDues:    false,
+	}
+
+	// Evaluate for FY 2025-26 -> must display 1961 Act form labels (Form 24Q, Form 26Q, Form 3CA/3CB/3CD)
+	sum25, err := onboardingSvc.EvaluateAndSaveOnboarding(ctx, caLogin.User, comp.ID, "2025-26", ans, "req-fy25")
+	if err != nil {
+		t.Fatalf("Evaluate FY 2025-26 failed: %v", err)
+	}
+	labels25 := map[string]string{}
+	for _, f := range sum25.ApplicableForms {
+		labels25[f.FormCode] = f.FormLabel
+	}
+	if labels25["TDS_RES_Q"] != "Form 26Q" || labels25["TDS_SAL_Q"] != "Form 24Q" || labels25["TAX_AUDIT"] != "Form 3CA/3CB/3CD" {
+		t.Fatalf("expected FY 2025-26 legacy labels (26Q/24Q/3CA-3CB-3CD), got %+v", labels25)
+	}
+
+	// Evaluate for FY 2026-27 -> must display Income Tax Act 2025 form labels (Form 140, Form 138, Form 26)
+	sum26, err := onboardingSvc.EvaluateAndSaveOnboarding(ctx, caLogin.User, comp.ID, "2026-27", ans, "req-fy26")
+	if err != nil {
+		t.Fatalf("Evaluate FY 2026-27 failed: %v", err)
+	}
+	labels26 := map[string]string{}
+	for _, f := range sum26.ApplicableForms {
+		labels26[f.FormCode] = f.FormLabel
+	}
+	if labels26["TDS_RES_Q"] != "Form 140" || labels26["TDS_SAL_Q"] != "Form 138" || labels26["TAX_AUDIT"] != "Form 26" {
+		t.Fatalf("expected FY 2026-27 2025-Act labels (140/138/26), got %+v", labels26)
+	}
+
+	// Verify DeferredLLMClassificationWorker classifies a deferred ledger when connectivity returns
+	var ledgerID uuid.UUID
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO tally_ledgers (company_id, tally_guid, name, parent_group, opening_bal_paise)
+		VALUES ($1, $2, 'Output CGST Payable @ 9%', 'Duties & Taxes', 0)
+		RETURNING id
+	`, comp.ID, "DEFERRED-GUID-"+uniq4).Scan(&ledgerID); err != nil {
+		t.Fatalf("insert test ledger: %v", err)
+	}
+
+	worker := &jobs.DeferredLLMClassificationWorker{
+		Pool:   pool,
+		LLMGW:  llmGW,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	if err := worker.Work(ctx, &river.Job[jobs.DeferredLLMClassificationArgs]{
+		Args: jobs.DeferredLLMClassificationArgs{
+			CompanyID:   comp.ID,
+			LedgerID:    ledgerID,
+			FY:          "2026-27",
+			CompanyName: loaded.LegalName,
+			LedgerName:  "Output CGST Payable @ 9%",
+			ParentGroup: "Duties & Taxes",
+		},
+	}); err != nil {
+		t.Fatalf("DeferredLLMClassificationWorker failed: %v", err)
+	}
+
+	var resolvedTag string
+	_ = pool.QueryRow(ctx, `SELECT COALESCE(canonical_tag,'') FROM tally_ledgers WHERE id = $1`, ledgerID).Scan(&resolvedTag)
+	if resolvedTag == "" {
+		t.Fatalf("expected DeferredLLMClassificationWorker to populate canonical_tag on tally_ledgers")
+	}
+}
+

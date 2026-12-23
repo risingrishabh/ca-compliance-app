@@ -7,6 +7,7 @@ import {
   type AuditorInput,
   type CompanyProfile,
   type FiledFormHistory,
+  type LabourRegInput,
   type OnboardingAnswers,
 } from '@/api/onboarding';
 import { useAuth } from '@/features/auth/AuthContext';
@@ -50,10 +51,14 @@ export function OnboardingWizard() {
   const [stateCode, setStateCode] = useState('27');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
+  const [udyamNumber, setUdyamNumber] = useState('');
+  const [iecCode, setIecCode] = useState('');
+  const [dpiitNumber, setDpiitNumber] = useState('');
   const [software, setSoftware] = useState<'tally' | 'other' | 'none'>('tally');
 
-  // Dynamic multi-GSTIN, multi-Director, and Statutory Auditor rows
+  // Dynamic multi-GSTIN, Labour Registrations, multi-Director, and Statutory Auditor rows
   const [gstinRows, setGstinRows] = useState<GSTINRow[]>([{ gstin: '', filing_frequency: 'monthly', registration_type: 'regular' }]);
+  const [labourRegs, setLabourRegs] = useState<LabourRegInput[]>([]);
   const [directorRows, setDirectorRows] = useState<DirectorRow[]>([{ full_name: '', din: '', pan: '', designation: 'Director' }]);
   const [auditors, setAuditors] = useState<AuditorInput[]>([]);
 
@@ -92,8 +97,12 @@ export function OnboardingWizard() {
   const [ptStatesCSV, setPtStatesCSV] = useState('MH');
   const [lwfStatesCSV, setLwfStatesCSV] = useState('');
 
-  // Section H: Pre-filed history in current FY
+  // Section H: Pre-filed history & prior compliance context
   const [filedForms, setFiledForms] = useState<FiledFormHistory[]>([]);
+  const [previousCA, setPreviousCA] = useState('');
+  const [previousSoftware, setPreviousSoftware] = useState('');
+  const [openNotices, setOpenNotices] = useState(false);
+  const [knownUnpaidDues, setKnownUnpaidDues] = useState(false);
 
   const isCompany = entityType === 'pvt_ltd' || entityType === 'public_ltd' || entityType === 'opc';
 
@@ -129,6 +138,15 @@ export function OnboardingWizard() {
           has_dsc: true,
         }));
 
+      const validLabourRegs = labourRegs
+        .filter((l) => l.registration_number.trim().length > 0)
+        .map((l) => ({
+          registration_type: l.registration_type,
+          state_code: l.state_code.trim().toUpperCase() || stateCode,
+          registration_number: l.registration_number.trim().toUpperCase(),
+          effective_from: l.effective_from || doi,
+        }));
+
       const validAuditors = auditors.filter((a) => a.firm_name.trim().length > 0);
 
       const profile: CompanyProfile = {
@@ -143,10 +161,14 @@ export function OnboardingWizard() {
         registered_state_code: stateCode,
         email: email.trim(),
         phone: phone.trim(),
+        udyam_number: udyamNumber.trim().toUpperCase() || undefined,
+        iec_code: iecCode.trim().toUpperCase() || undefined,
+        dpiit_number: dpiitNumber.trim().toUpperCase() || undefined,
         accounting_software: software,
         books_maintained_upto: onboardingDate,
         onboarding_date: onboardingDate,
         gstins: validGSTINs,
+        labour_registrations: validLabourRegs,
         directors: validDirectors,
         auditors: validAuditors,
       };
@@ -194,8 +216,8 @@ export function OnboardingWizard() {
         meets_csr_thresholds: meetsCSR,
         in_cost_audit_sector: inCostAudit,
         has_foreign_investment: hasForeignInv,
-        pf_registered: false,
-        esic_registered: false,
+        pf_registered: validLabourRegs.some((l) => l.registration_type === 'pf'),
+        esic_registered: validLabourRegs.some((l) => l.registration_type === 'esic'),
         pt_states: ptStatesCSV
           .split(',')
           .map((s) => s.trim().toUpperCase())
@@ -205,6 +227,10 @@ export function OnboardingWizard() {
           .map((s) => s.trim().toUpperCase())
           .filter(Boolean),
         filed_forms: filedForms.filter((f) => f.form_code && f.period_key && f.acknowledgement_number),
+        previous_ca: previousCA.trim() || undefined,
+        previous_software: previousSoftware.trim() || undefined,
+        open_notices: openNotices,
+        known_unpaid_dues: knownUnpaidDues,
       };
 
       await onboardingApi.evaluateOnboarding(companyId, financialYear, answers);
@@ -303,6 +329,78 @@ export function OnboardingWizard() {
                 <label className="text-xs font-medium text-slate-700">Registered State Code</label>
                 <Input value={stateCode} onChange={(e) => setStateCode(e.target.value)} placeholder="27" maxLength={2} />
               </div>
+              <div>
+                <label className="text-xs font-medium text-slate-700">Udyam Registration No (if MSME)</label>
+                <Input value={udyamNumber} onChange={(e) => setUdyamNumber(e.target.value.toUpperCase())} placeholder="UDYAM-MH-01-0001234" />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-700">IEC Code (if Exporter/Importer)</label>
+                <Input value={iecCode} onChange={(e) => setIecCode(e.target.value.toUpperCase())} placeholder="0312345678 / PAN" />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-slate-700">DPIIT Recognition No (if Startup)</label>
+                <Input value={dpiitNumber} onChange={(e) => setDpiitNumber(e.target.value.toUpperCase())} placeholder="DIPP12345" />
+              </div>
+            </div>
+
+            {/* Dynamic Labour Registrations (PF / ESIC / PT / LWF) */}
+            <div className="border-t border-slate-200 pt-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-sm font-semibold text-slate-900">Labour &amp; State Registrations (PF / ESIC / PT / LWF — Optional)</h4>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    setLabourRegs((p) => [
+                      ...p,
+                      { registration_type: 'pf', state_code: stateCode || '27', registration_number: '' },
+                    ])
+                  }
+                >
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Add Registration
+                </Button>
+              </div>
+              {labourRegs.map((reg, idx) => (
+                <div key={idx} className="grid grid-cols-1 md:grid-cols-4 gap-2 items-center">
+                  <select
+                    value={reg.registration_type}
+                    onChange={(e) =>
+                      setLabourRegs((p) =>
+                        p.map((r, i) =>
+                          i === idx ? { ...r, registration_type: e.target.value as LabourRegInput['registration_type'] } : r,
+                        ),
+                      )
+                    }
+                    className="h-9 rounded-md border border-slate-300 bg-white px-2 text-sm"
+                  >
+                    <option value="pf">EPF Code</option>
+                    <option value="esic">ESIC Code</option>
+                    <option value="pt">Professional Tax (PT)</option>
+                    <option value="lwf">Labour Welfare Fund (LWF)</option>
+                  </select>
+                  <Input
+                    value={reg.state_code}
+                    onChange={(e) =>
+                      setLabourRegs((p) => p.map((r, i) => (i === idx ? { ...r, state_code: e.target.value.toUpperCase() } : r)))
+                    }
+                    placeholder="State (e.g. MH or 27)"
+                    maxLength={4}
+                  />
+                  <Input
+                    value={reg.registration_number}
+                    onChange={(e) =>
+                      setLabourRegs((p) =>
+                        p.map((r, i) => (i === idx ? { ...r, registration_number: e.target.value.toUpperCase() } : r)),
+                      )
+                    }
+                    placeholder="MH/BAN/0012345"
+                  />
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setLabourRegs((p) => p.filter((_, i) => i !== idx))}>
+                    <Trash2 className="h-3.5 w-3.5 text-slate-500" />
+                  </Button>
+                </div>
+              ))}
             </div>
 
             {/* Dynamic Multi-GSTIN Rows */}
@@ -647,6 +745,33 @@ export function OnboardingWizard() {
                   </Button>
                 </div>
               ))}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+                <div>
+                  <label className="text-xs text-slate-600">Previous CA / Firm (Optional)</label>
+                  <Input
+                    value={previousCA}
+                    onChange={(e) => setPreviousCA(e.target.value)}
+                    placeholder="M/s Mehta & Associates"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-600">Previous Tax / Accounting Software (Optional)</label>
+                  <Input
+                    value={previousSoftware}
+                    onChange={(e) => setPreviousSoftware(e.target.value)}
+                    placeholder="Tally ERP 9 / Winman / ClearTax"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input type="checkbox" checked={openNotices} onChange={(e) => setOpenNotices(e.target.checked)} />
+                  Open GST / Income Tax notices or pending demands
+                </label>
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input type="checkbox" checked={knownUnpaidDues} onChange={(e) => setKnownUnpaidDues(e.target.checked)} />
+                  Known unpaid statutory tax dues from prior periods
+                </label>
+              </div>
             </div>
 
             <div className="flex items-center justify-between pt-4 border-t border-slate-200">

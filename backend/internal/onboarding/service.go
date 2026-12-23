@@ -154,6 +154,18 @@ func (s *Service) UpdateCompany(ctx context.Context, actor auth.Principal, id uu
 	if strings.TrimSpace(req.Phone) == "" {
 		req.Phone = existing.Phone
 	}
+	if strings.TrimSpace(req.CIN) == "" {
+		req.CIN = existing.CIN
+	}
+	if strings.TrimSpace(req.UdyamNumber) == "" {
+		req.UdyamNumber = existing.UdyamNumber
+	}
+	if strings.TrimSpace(req.IECCode) == "" {
+		req.IECCode = existing.IECCode
+	}
+	if strings.TrimSpace(req.DPIITNumber) == "" {
+		req.DPIITNumber = existing.DPIITNumber
+	}
 	if strings.TrimSpace(req.AccountingSoftware) == "" {
 		req.AccountingSoftware = existing.AccountingSoftware
 	}
