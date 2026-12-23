@@ -39,6 +39,11 @@ jobs:
           go build ./cmd/server
           go build ./cmd/connector
           go build ./cmd/migrate
+          go build ./cmd/seed-demo
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/ca-server-arm64 ./cmd/server
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/ca-migrate-arm64 ./cmd/migrate
+          GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o /tmp/ca-seed-demo-arm64 ./cmd/seed-demo
+          bash -n ../deploy/oci/install.sh
 
   frontend:
     runs-on: ubuntu-latest

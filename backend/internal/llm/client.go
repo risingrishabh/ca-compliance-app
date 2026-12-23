@@ -46,11 +46,13 @@ type ClientConfig struct {
 	Timeout  time.Duration
 }
 
-// NewProvider returns the configured LLM provider.
+// NewProvider returns the configured LLM provider (mock | disabled | openai | vllm).
 func NewProvider(cfg ClientConfig) (Provider, error) {
 	switch strings.ToLower(strings.TrimSpace(cfg.Provider)) {
 	case "", "mock":
 		return &MockProvider{}, nil
+	case "disabled", "off", "none":
+		return &DisabledProvider{}, nil
 	case "openai", "vllm":
 		timeout := cfg.Timeout
 		if timeout == 0 {
@@ -66,6 +68,16 @@ func NewProvider(cfg ClientConfig) (Provider, error) {
 	default:
 		return nil, fmt.Errorf("unsupported llm provider %q", cfg.Provider)
 	}
+}
+
+// DisabledProvider keeps LLM calls turned off (no external network/GPU calls);
+// callers defer classification tasks into the PostgreSQL River llm_queue.
+type DisabledProvider struct{}
+
+func (d *DisabledProvider) Name() string { return "disabled" }
+
+func (d *DisabledProvider) CompleteJSON(_ context.Context, _ JSONRequest) (JSONResponse, error) {
+	return JSONResponse{}, ErrOfflineDeferred
 }
 
 // SafeGateway wraps a Provider and guarantees that every prompt passes through Redact first.

@@ -84,23 +84,25 @@ export function LoginPage() {
             </Button>
           </form>
 
-          <div className="mt-6 border-t border-slate-200 pt-4">
-            <p className="mb-2 text-xs font-medium text-slate-500">Local Dev Seeded Roles (click to fill):</p>
-            <div className="grid grid-cols-2 gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('ca@firm.local', 'PartnerCA@1234')}>
-                Partner CA
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('manager@firm.local', 'Manager@1234')}>
-                Manager
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('trainee@firm.local', 'Trainee@1234')}>
-                Trainee
-              </Button>
-              <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('admin@firm.local', 'Admin@1234')}>
-                Firm Admin
-              </Button>
+          {(window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') && (
+            <div className="mt-6 border-t border-slate-200 pt-4">
+              <p className="mb-2 text-xs font-medium text-slate-500">Local Dev Seeded Roles (click to fill):</p>
+              <div className="grid grid-cols-2 gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('ca@firm.local', 'PartnerCA@1234')}>
+                  Partner CA
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('manager@firm.local', 'Manager@1234')}>
+                  Manager
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('trainee@firm.local', 'Trainee@1234')}>
+                  Trainee
+                </Button>
+                <Button type="button" variant="outline" size="sm" onClick={() => fillDemo('admin@firm.local', 'Admin@1234')}>
+                  Firm Admin
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
         </CardContent>
       </Card>
     </div>

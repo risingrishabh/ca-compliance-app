@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -117,6 +119,29 @@ func NewRouter(d ServerDeps) http.Handler {
 			})
 		})
 	})
+
+	// Serve compiled React SPA in Cloud Web / Office LAN single-container deployments when WEB_DIST_DIR exists.
+	if webDir := strings.TrimSpace(d.Config.WebDistDir); webDir != "" {
+		indexPath := filepath.Join(webDir, "index.html")
+		if info, err := os.Stat(indexPath); err == nil && !info.IsDir() {
+			fileServer := http.FileServer(http.Dir(webDir))
+			r.Get("/*", func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasPrefix(r.URL.Path, "/api/") {
+					http.NotFound(w, r)
+					return
+				}
+				rel := strings.TrimPrefix(filepath.Clean(r.URL.Path), "/")
+				if rel != "" && rel != "." {
+					target := filepath.Join(webDir, rel)
+					if st, err := os.Stat(target); err == nil && !st.IsDir() {
+						fileServer.ServeHTTP(w, r)
+						return
+					}
+				}
+				http.ServeFile(w, r, indexPath)
+			})
+		}
+	}
 
 	return r
 }

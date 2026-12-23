@@ -33,6 +33,8 @@ type Config struct {
 	StorageGCSEndpoint string
 	StorageEncKey      []byte
 
+	WebDistDir string
+
 	LLMProvider string
 	LLMBaseURL  string
 	LLMModel    string
@@ -77,9 +79,11 @@ func Load() (Config, error) {
 
 	llmProvider := strings.ToLower(getEnv("LLM_PROVIDER", "mock"))
 	switch llmProvider {
-	case "mock", "openai", "vllm":
+	case "mock", "openai", "vllm", "disabled":
+	case "off", "none":
+		llmProvider = "disabled"
 	default:
-		return Config{}, fmt.Errorf("invalid LLM_PROVIDER %q: must be mock, openai, or vllm", llmProvider)
+		return Config{}, fmt.Errorf("invalid LLM_PROVIDER %q: must be mock, disabled, openai, or vllm", llmProvider)
 	}
 
 	return Config{
@@ -96,6 +100,7 @@ func Load() (Config, error) {
 		StorageGCSPrefix:   getEnv("STORAGE_GCS_PREFIX", "ca-compliance"),
 		StorageGCSEndpoint: os.Getenv("STORAGE_GCS_ENDPOINT"),
 		StorageEncKey:      encKey,
+		WebDistDir:         getEnv("WEB_DIST_DIR", "/app/web"),
 		LLMProvider:        llmProvider,
 		LLMBaseURL:         getEnv("LLM_BASE_URL", "https://api.openai.com/v1"),
 		LLMModel:           getEnv("LLM_MODEL", "gemma-4-31b-it"),
